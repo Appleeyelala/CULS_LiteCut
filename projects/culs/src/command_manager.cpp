@@ -155,8 +155,8 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_option("--tau-p-final", gradTauPFinal, descWithDefault("Stage B: final softmax temperature tauP", gradTauPFinal));
     parser.add_option("--step-clip", gradStepClip, descWithDefault("Stage B: per-step logit update clip", gradStepClip));
     parser.add_option("--tau-fo", gradTauFo, descWithDefault("Stage B: SoftPlus fanout smoothing tau_fo", gradTauFo));
-    parser.add_option("--thetas", gradThetas, descWithDefault("Stage B: comma-separated discrete line search thresholds", gradThetas));
-    parser.add_option("--optim", gradOptim, descWithDefault("Stage B: optimizer (adam or sgd)", gradOptim));
+    parser.add_option("--thetas", gradThetas, "Stage B: comma-separated discrete line search thresholds [default = 0.35,...,0.985]");
+    parser.add_option("--optim", gradOptim, "Stage B: optimizer (adam or sgd) [default = adam]");
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));
     parser.add_flag("-m", structMacro, descWithDefault("v3-gated GPU struct macro {orig,bal,rfz,bal_rfz}", structMacro));
     parser.add_flag("--no-budget", noBudget, descWithDefault("disable slack_other hard fanout budget guard", noBudget));

@@ -129,6 +129,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     float gradTauFo = 0.1f;
     std::string gradThetas = "0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985";
     std::string gradOptim = "adam";
+    bool stageAFallback = false;
 
     CLI::App parser("Perform GPU fanout-aware global sensitivity 4B rewrite");
     parser.add_option("-r", rounds, descWithDefault("number of rounds", rounds));
@@ -157,6 +158,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_option("--tau-fo", gradTauFo, descWithDefault("Stage B: SoftPlus fanout smoothing tau_fo", gradTauFo));
     parser.add_option("--thetas", gradThetas, "Stage B: comma-separated discrete line search thresholds [default = 0.35,...,0.985]");
     parser.add_option("--optim", gradOptim, "Stage B: optimizer (adam or sgd) [default = adam]");
+    parser.add_flag("--stage-a-fallback", stageAFallback, descWithDefault("Stage B: include guarded Stage A greedy candidate in discrete line search", stageAFallback));
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));
     parser.add_flag("-m", structMacro, descWithDefault("v3-gated GPU struct macro {orig,bal,rfz,bal_rfz}", structMacro));
     parser.add_flag("--no-budget", noBudget, descWithDefault("disable slack_other hard fanout budget guard", noBudget));
@@ -170,7 +172,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     int macroMode = structMacro ? 2 : (condBalance ? 1 : 0);
     aigman.rw4b(rounds, fanoutAlpha, piFanoutAlpha, slewBeta, lamArea, macroMode, noBudget, legacyV1, foCap,
                 !noAdp, adpW, slackKappa, jointGrad, gradSteps, gradCheck, tnsRho, discLam, gradLr, foIncLam, foIncTh,
-                noFoGrad, deterministic, gradLamArea, gradZ0, gradTauPFinal, gradStepClip, gradTauFo, gradThetas, gradOptim);
+                noFoGrad, deterministic, gradLamArea, gradZ0, gradTauPFinal, gradStepClip, gradTauFo, gradThetas, gradOptim, stageAFallback);
     return 0;
 }
 

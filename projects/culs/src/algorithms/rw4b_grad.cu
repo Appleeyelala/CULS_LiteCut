@@ -1481,6 +1481,44 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         }
     }
 
+    // Phase 5 (P0-D): Optional 9th discrete portfolio candidate (theta = 0.0, Stage A greedy ADP prior)
+    // Passes through the exact same unified live fanout guard (ordered by Stage A weight) + hard forward + monotonicity gate.
+    if (params.stageAFallback) {
+        int rawCnt = 0;
+        for (int m = 0; m < M; ++m) {
+            tmpChoices[m] = prob.candWarmBestK[m];
+            if (tmpChoices[m] > 0) rawCnt++;
+        }
+        if (rawCnt > 0) {
+            int daPre = 0;
+            float dHardPre = evalHardDelayFromChoices(tmpChoices, daPre);
+            int rejCnt = 0;
+            int hDa = daPre;
+            float dHard = dHardPre;
+            if (guardFn) {
+                std::vector<float> uniformProb(MK, 1.0f);
+                rejCnt = guardFn(tmpChoices, uniformProb);
+                if (rejCnt > 0) {
+                    dHard = evalHardDelayFromChoices(tmpChoices, hDa);
+                }
+            }
+            if (dHard <= depth0 + 1e-3f) {
+                float adpDelta = wTotal * ((dHard - depth0) / depth0) +
+                                 static_cast<float>(hDa) / static_cast<float>(nNodes);
+                if (adpDelta < bestAdpDelta - 1e-7f) {
+                    bestAdpDelta = adpDelta;
+                    bestTheta = 0.0f;
+                    bestDelayPre = dHardPre;
+                    bestDelay = dHard;
+                    bestDa = hDa;
+                    bestRawCnt = rawCnt;
+                    bestRejCnt = rejCnt;
+                    bestChoices = tmpChoices;
+                }
+            }
+        }
+    }
+
     chosenCand.swap(bestChoices);
     if (chosenProb) {
         chosenProb->resize(M);

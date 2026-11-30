@@ -150,5 +150,5 @@
 | 2 | 2026-11-30 | `f67ce1e2` | `66477` | 逐 θ 实时扇出守卫合入离散寻优并校验守卫后 `postD<=D0`；5 张异常电路全 `cec=PASS` & 全轮 `mono=True`：`sram_64` `14387→10248ps`(面积 `-12.3%`, 胜 StageA)、`branch_prediction` `27549→12502ps`、`reservation_station` `5429ps`、`sirv_sim_ram` `79127ps`、`dmem` `15869ps` | **PASS** |
 | 3 | 2026-11-30 | `7440bebf` | `66479` | 全部常量 CLI 参数化 + `--optim adam\|sgd`；16 电路矩阵全 `16/16 cec=PASS`：`Stage A(修复)` `-44.83%/-45.45%`、`B_old(66427)` `-48.90%/-50.50%`、`B_Adam` `-39.73%/-39.85%`、`B_SGD` `-41.43%/-40.89%`（胜 Adam +1.7pp）、`B_no_Fo` **`-48.34%/-46.98%`**（反超 Stage A！）、`B_no_Gini` `-39.66%/-39.81%`。触发决策点：修复后 `B_Adam`/`B_SGD` 劣于 `Stage A` 且 `reservation_station`/`dmem` >1×，按计划先停下汇报再决定是否进 Phase 5 | **决策点暂停** |
 | 4 | | | | | |
-| 5 | | | | | |
+| 5 | 2026-11-30 | `c1bd2b0e` | `66481` | 新增 `--stage-a-fallback` 守卫化第 9 档贪心候选；16 电路全 `cec=PASS`：`Stage A` `-44.83%/-45.45%`、`B(w/o Path 2)` **`-48.34%/-46.98%`**（14/16 胜，优于 A）、`B(w/o Path 2 + FB)` `-38.95%/-37.40%`（贪心档在代理上胜出但在 `reservation_station`/`dmem`/`des_perf` 映射退化，Phase 4 将两者并列跑全量检验） | **完成（已并入 Phase 4 对比）** |
 | 6 | | | | | |

@@ -148,7 +148,7 @@
 | 0 | 2026-11-30 | `a40676a5` | `66475` | 3/3 确定性双跑逐字节一致 (`byte_eq=True`, `rounds_eq=True`)；9/9 轮全 no-op 断言 (`<1e-3`) 通过；3/3 `cec=PASS`（`c1355`: 290.54ps/552.87/app=164, `c5315`: 355.32ps/1011.97/app=252, `intra_pred_PE`: 1318.21ps/3807.60/app=827）；基线 JSON: `runs/20261130T054311Z-step37b-phase0-baseline-5e1d5b40/output/phase0_baseline.json` | **PASS** |
 | 1 | 2026-11-30 | `36387cda` | `66476` | 三处 P0-1 扇出记账 + P1-C4/C5 + P0-3 修复；20 区域扇出对拍断言 3/3 电路 93 候选 0 偏差 PASS；`lamFo=0.5` 双温度点全局 L2 梯度检验 6/6 PASS (`2.82e-6`~`6.14e-5 < 1e-4`)；`intra_pred_PE` 延迟 `1318.21→1073.44ps`(-18.6%)、面积 `3807.60→3342.20`(-12.2%)，3/3 `byte_eq=True` & `cec=PASS` | **PASS** |
 | 2 | 2026-11-30 | `f67ce1e2` | `66477` | 逐 θ 实时扇出守卫合入离散寻优并校验守卫后 `postD<=D0`；5 张异常电路全 `cec=PASS` & 全轮 `mono=True`：`sram_64` `14387→10248ps`(面积 `-12.3%`, 胜 StageA)、`branch_prediction` `27549→12502ps`、`reservation_station` `5429ps`、`sirv_sim_ram` `79127ps`、`dmem` `15869ps` | **PASS** |
-| 3 | | | | | |
+| 3 | 2026-11-30 | `7440bebf` | `66479` | 全部常量 CLI 参数化 + `--optim adam\|sgd`；16 电路矩阵全 `16/16 cec=PASS`：`Stage A(修复)` `-44.83%/-45.45%`、`B_old(66427)` `-48.90%/-50.50%`、`B_Adam` `-39.73%/-39.85%`、`B_SGD` `-41.43%/-40.89%`（胜 Adam +1.7pp）、`B_no_Fo` **`-48.34%/-46.98%`**（反超 Stage A！）、`B_no_Gini` `-39.66%/-39.81%`。触发决策点：修复后 `B_Adam`/`B_SGD` 劣于 `Stage A` 且 `reservation_station`/`dmem` >1×，按计划先停下汇报再决定是否进 Phase 5 | **决策点暂停** |
 | 4 | | | | | |
 | 5 | | | | | |
 | 6 | | | | | |

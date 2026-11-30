@@ -1143,42 +1143,83 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             if (std::find(sampleM.begin(), sampleM.end(), m) == sampleM.end()) sampleM.push_back(m);
         }
 
+        // P0-3: Exact fp64 central FD check at 2 temperature points using global L2 relative error
+        // (no absErr <= 1e-7 masking), printing every tested component (ana, num).
+        struct TempPoint {
+            const char * name;
+            float tauP;
+            float gamma;
+            float gammaS;
+            float discLam;
+        };
+        const TempPoint tPoints[2] = {
+            {"T1_warm", 1.0f, 1.5f * tau0, 1.0f, 0.0f},
+            {"T2_sharp", 0.5f, 0.5f * tau0, 0.5f, params.discLam},
+        };
         const double epsFD = 1e-6;
-        double maxRel = 0.0, maxAbs = 0.0;
-        int worstM = -1, worstK = -1;
-        double worstAna = 0.0, worstNum = 0.0;
-        int tested = 0;
-        for (int m : sampleM) {
-            for (int k = 0; k < prob.candCount[m]; ++k) {
-                int slot = m * kGradMaxK + k;
-                double origZ = zD[slot];
-                zD[slot] = origZ + epsFD;
-                double lp = evalLossDouble();
-                zD[slot] = origZ - epsFD;
-                double lm = evalLossDouble();
-                zD[slot] = origZ;
-
-                double numG = (lp - lm) / (2.0 * epsFD);
-                double anaG = static_cast<double>(hAnaGrad[slot]);
-                double absErr = std::fabs(anaG - numG);
-                double denom = std::max({std::fabs(anaG), std::fabs(numG), 1e-5});
-                double relErr = (absErr <= 1e-7) ? 0.0 : (absErr / denom);
-                if (relErr > maxRel) {
-                    maxRel = relErr;
-                    worstM = m; worstK = k; worstAna = anaG; worstNum = numG;
+        bool allPointsPass = true;
+        double worstGlobalRel = 0.0, worstMaxAbs = 0.0;
+        int totalTested = 0;
+        for (const auto & tp : tPoints) {
+            // Re-init deterministic varied logits for each temperature point
+            for (int m = 0; m < M; ++m) {
+                for (int k = 0; k < prob.candCount[m]; ++k) {
+                    float val = (k == 0) ? 0.5f : (0.1f * static_cast<float>((m * 7 + k * 3) % 11) - 0.5f);
+                    hLogits[m * kGradMaxK + k] = val;
+                    zD[m * kGradMaxK + k] = static_cast<double>(val);
                 }
-                if (absErr > maxAbs) maxAbs = absErr;
-                tested++;
             }
+            CHECK_CUDA(cudaMemcpy(d_logits, hLogits.data(), MK * sizeof(float), cudaMemcpyHostToDevice));
+            chkTauP = tp.tauP; chkGamma = tp.gamma; chkGammaS = tp.gammaS;
+            chkT1 = 0.6f * wTotal; chkT2 = 0.4f * wTotal; chkDisc = tp.discLam;
+
+            (void)runStep(chkTauP, chkGamma, chkGammaS, chkGamma, chkT1, chkT2, chkDisc, true, false, 1, true);
+            CHECK_CUDA(cudaMemcpy(hAnaGrad.data(), d_gLogits, MK * sizeof(float), cudaMemcpyDeviceToHost));
+
+            double sumSqDiff = 0.0, sumSqNum = 0.0, maxAbs = 0.0;
+            int worstM = -1, worstK = -1;
+            double worstAna = 0.0, worstNum = 0.0;
+            int tested = 0;
+            for (int m : sampleM) {
+                for (int k = 0; k < prob.candCount[m]; ++k) {
+                    int slot = m * kGradMaxK + k;
+                    double origZ = zD[slot];
+                    zD[slot] = origZ + epsFD;
+                    double lp = evalLossDouble();
+                    zD[slot] = origZ - epsFD;
+                    double lm = evalLossDouble();
+                    zD[slot] = origZ;
+
+                    double numG = (lp - lm) / (2.0 * epsFD);
+                    double anaG = static_cast<double>(hAnaGrad[slot]);
+                    double diff = anaG - numG;
+                    double absErr = std::fabs(diff);
+                    sumSqDiff += diff * diff;
+                    sumSqNum += numG * numG;
+                    if (absErr > maxAbs) {
+                        maxAbs = absErr;
+                        worstM = m; worstK = k; worstAna = anaG; worstNum = numG;
+                    }
+                    printf("  grad-comp [%s] m=%d k=%d wire=%d ana=%+.8e num=%+.8e diff=%+.3e\n",
+                           tp.name, m, k, (prob.candWireLit[slot] >= 0 ? 1 : 0), anaG, numG, diff);
+                    tested++;
+                }
+            }
+            double globalRel = std::sqrt(sumSqDiff) / std::max(std::sqrt(sumSqNum), 1e-9);
+            bool ptPass = (globalRel < 1e-4);
+            if (!ptPass) allPointsPass = false;
+            if (globalRel > worstGlobalRel) worstGlobalRel = globalRel;
+            if (maxAbs > worstMaxAbs) worstMaxAbs = maxAbs;
+            totalTested += tested;
+            printf("rw4b-grad CHECK [%s]: M=%d tested=%d global_l2_rel_err=%.3e max_abs_err=%.3e (worst m=%d k=%d wire=%d ana=%.6e num=%.6e) [%s]\n",
+                   tp.name, M, tested, globalRel, maxAbs, worstM, worstK,
+                   (worstM >= 0 ? (prob.candWireLit[worstM * kGradMaxK + worstK] >= 0 ? 1 : 0) : 0),
+                   worstAna, worstNum, (ptPass ? "PASS<1e-4" : "FAIL"));
         }
-        stats.gradCheckTested = tested;
-        stats.gradCheckMaxRelErr = maxRel;
-        stats.gradCheckMaxAbsErr = maxAbs;
-        stats.gradCheckPassed = (maxRel < 1e-4);
-        printf("rw4b-grad CHECK: M=%d tested=%d max_rel_err=%.3e max_abs_err=%.3e (worst m=%d k=%d wire=%d ana=%.6e num=%.6e) [%s]\n",
-               M, tested, maxRel, maxAbs, worstM, worstK,
-               (worstM >= 0 ? (prob.candWireLit[worstM * kGradMaxK + worstK] >= 0 ? 1 : 0) : 0),
-               worstAna, worstNum, (maxRel < 1e-4 ? "PASS<1e-4" : "FAIL"));
+        stats.gradCheckTested = totalTested;
+        stats.gradCheckMaxRelErr = worstGlobalRel;
+        stats.gradCheckMaxAbsErr = worstMaxAbs;
+        stats.gradCheckPassed = allPointsPass;
 
         // Reset logits to warm-start before real optimization
         initWarmLogits(hLogits);

@@ -932,23 +932,30 @@ __global__ void evaluateNode4BKernel(
             int eFo[54];
             for (int j = 4; j <= rt; ++j) eFo[j] = 0;
 
-            int hitIds[8], hitDelta[8];
+            int hitIds[kMaxMffc], hitDelta[kMaxMffc];
             int hitCnt = 0;
             auto addHit = [&](int u, int d) {
                 if (u <= 0) return;
                 for (int t = 0; t < hitCnt; ++t) {
                     if (hitIds[t] == u) { hitDelta[t] += d; return; }
                 }
-                if (hitCnt < 8) { hitIds[hitCnt] = u; hitDelta[hitCnt] = d; hitCnt++; }
+                if (hitCnt < kMaxMffc) { hitIds[hitCnt] = u; hitDelta[hitCnt] = d; hitCnt++; }
             };
+            // P0-1: seed shared-cone external nodes (trkRem > 0) with their lost fanouts from deleted MFFC
+            for (int t = 0; t < tracked; ++t) {
+                int s = trkIds[t];
+                int lost = d_fo[s] - trkRem[t];
+                if (lost > 0) addHit(s, -lost);
+            }
 
             if (rt < 4) {
-                // Wire directly to leaf rt (conservative negative-phase accounting for PI)
+                // P1-C5: exact PI wire-fold negative-phase accounting
                 candRefs[rt] += rootFo;
                 if (piPhaseAware && leaves[rt] > 0 && leaves[rt] <= nPIs) {
+                    const uint16_t kVarPats[4] = {0xAAAA, 0xCCCC, 0xF0F0, 0xFF00};
+                    int p = (cut.truthtable == kVarPats[perm[rt]]) ? 0 : 1;
                     int rNeg = d_negFo[root];
-                    int rPos = rootFo - rNeg;
-                    candRefsNeg[rt] += (rNeg > rPos ? rNeg : rPos);
+                    candRefsNeg[rt] += (p == 0) ? rNeg : (rootFo - rNeg);
                 }
             } else if (match[rt] != -1) {
                 addHit(match[rt], rootFo);
@@ -1379,18 +1386,27 @@ __global__ void evaluateNode4BMenuKernel(
             int candRefs[4] = {0, 0, 0, 0}, candRefsNeg[4] = {0, 0, 0, 0};
             int eFo[54];
             for (int j = 4; j <= rt; ++j) eFo[j] = 0;
-            int hitIds[8], hitDelta[8], hitCnt = 0;
+            int hitIds[kMaxMffc], hitDelta[kMaxMffc], hitCnt = 0;
             auto addHit = [&](int u, int d) {
                 if (u <= 0) return;
                 for (int t = 0; t < hitCnt; ++t) if (hitIds[t] == u) { hitDelta[t] += d; return; }
-                if (hitCnt < 8) { hitIds[hitCnt] = u; hitDelta[hitCnt] = d; hitCnt++; }
+                if (hitCnt < kMaxMffc) { hitIds[hitCnt] = u; hitDelta[hitCnt] = d; hitCnt++; }
             };
+            // P0-1: seed shared-cone external nodes (trkRem > 0) with their lost fanouts from deleted MFFC
+            for (int t = 0; t < tracked; ++t) {
+                int s = trkIds[t];
+                int lost = d_fo[s] - trkRem[t];
+                if (lost > 0) addHit(s, -lost);
+            }
 
             if (rt < 4) {
+                // P1-C5: exact PI wire-fold negative-phase accounting (matches host)
                 candRefs[rt] += rootFo;
                 if (piPhaseAware && leaves[rt] > 0 && leaves[rt] <= nPIs) {
-                    int rNeg = d_negFo[root], rPos = rootFo - rNeg;
-                    candRefsNeg[rt] += (rNeg > rPos ? rNeg : rPos);
+                    const uint16_t kVarPats[4] = {0xAAAA, 0xCCCC, 0xF0F0, 0xFF00};
+                    int p = (cut.truthtable == kVarPats[perm[rt]]) ? 0 : 1;
+                    int rNeg = d_negFo[root];
+                    candRefsNeg[rt] += (p == 0) ? rNeg : (rootFo - rNeg);
                 }
             } else if (match[rt] != -1) {
                 addHit(match[rt], rootFo);
@@ -1811,12 +1827,20 @@ static bool verifyCandFlip(uint16_t origTT, int cls, int rt, int uPhase,
     return false;
 }
 
+struct SharedConeLost {
+    int node;
+    int lostAll;
+    int lostNeg;
+};
+
 static void collectBoundedMffcHost(int root, const int leaves[4], int nPIs,
                                    const std::vector<int> & f0, const std::vector<int> & f1,
                                    const std::vector<int> & fo,
-                                   std::vector<int> & remAll, std::vector<int> & remStrict) {
+                                   std::vector<int> & remAll, std::vector<int> & remStrict,
+                                   std::vector<SharedConeLost> * sharedCone = nullptr) {
     remAll.clear();
     remStrict.clear();
+    if (sharedCone) sharedCone->clear();
     auto isLf = [&](int n) {
         return n == leaves[0] || n == leaves[1] || n == leaves[2] || n == leaves[3];
     };
@@ -1838,6 +1862,25 @@ static void collectBoundedMffcHost(int root, const int leaves[4], int nPIs,
             rem[s] = val;
             if (val == 0) pending.push_back(s);
         }
+    }
+    if (sharedCone) {
+        std::unordered_map<int, std::pair<int, int>> lostMap;
+        for (int u : remAll) {
+            int lits[2] = {f0[u], f1[u]};
+            for (int l : lits) {
+                int s = l >> 1;
+                if (s <= 0 || isLf(s) || added.count(s)) continue;
+                auto & e = lostMap[s];
+                e.first += 1;
+                if (l & 1) e.second += 1;
+            }
+        }
+        sharedCone->reserve(lostMap.size());
+        for (const auto & kv : lostMap) {
+            sharedCone->push_back({kv.first, kv.second.first, kv.second.second});
+        }
+        std::sort(sharedCone->begin(), sharedCone->end(),
+                  [](const SharedConeLost & a, const SharedConeLost & b) { return a.node < b.node; });
     }
 }
 
@@ -2469,7 +2512,8 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     if (!ttOk || !verifyCandFlip(origTT, cls, rt, uPhase, hLib, flip)) continue;
 
                     std::vector<int> remAll, remStrict;
-                    collectBoundedMffcHost(root, leaves, nPIs, f0, f1, hFo, remAll, remStrict);
+                    std::vector<SharedConeLost> sharedCone;
+                    collectBoundedMffcHost(root, leaves, nPIs, f0, f1, hFo, remAll, remStrict, &sharedCone);
 
                     int match[54];
                     uint64_t isC = 0;
@@ -2602,21 +2646,42 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     gc.remAll = std::move(remAll);
                     gc.remStrict = std::move(remStrict);
 
-                    // Sparse external fanout deltas (only external leaves and hitIds, never remStrict)
+                    // P0-1: Merge leaves, shared-cone lost refs, and strash hits into exact net external fanout deltas
+                    // (never emit duplicate node entries per candidate slot).
+                    std::vector<std::pair<int, int>> mergedDeltas;
+                    auto addNetDelta = [&](int u, int d) {
+                        if (u <= 0 || d == 0) return;
+                        for (auto & kv : mergedDeltas) {
+                            if (kv.first == u) { kv.second += d; return; }
+                        }
+                        mergedDeltas.emplace_back(u, d);
+                    };
                     for (int j = 0; j < 4; ++j) {
                         int lf = leaves[j];
                         if (lf <= 0) continue;
                         bool negOnly = (lf <= nPIs && params.piPhaseAware);
                         int d = negOnly ? (candRefsNeg[j] - origRefsNeg[j]) : (candRefs[j] - origRefs[j]);
-                        if (d != 0) gc.foDeltas.emplace_back(lf, d);
+                        addNetDelta(lf, d);
+                    }
+                    for (const auto & sc : sharedCone) {
+                        bool negOnly = (sc.node <= nPIs && params.piPhaseAware);
+                        int lost = negOnly ? sc.lostNeg : sc.lostAll;
+                        addNetDelta(sc.node, -lost);
                     }
                     for (int t = 0; t < hitCnt; ++t) {
-                        if (hitDelta[t] != 0 && hitIds[t] > nPIs) gc.foDeltas.emplace_back(hitIds[t], hitDelta[t]);
+                        if (hitIds[t] > nPIs) addNetDelta(hitIds[t], hitDelta[t]);
+                    }
+                    std::sort(mergedDeltas.begin(), mergedDeltas.end(),
+                              [](const std::pair<int, int> & a, const std::pair<int, int> & b) { return a.first < b.first; });
+                    for (const auto & kv : mergedDeltas) {
+                        if (kv.second != 0) gc.foDeltas.push_back(kv);
                     }
 
                     for (int u : gc.remStrict) addUnique(reg.remStrictUnion, u);
                     for (int j = 0; j < 4; ++j) addUnique(reg.refsUnion, leaves[j]);
                     for (int t = 0; t < hitCnt; ++t) addUnique(reg.refsUnion, hitIds[t]);
+                    // P1-C4: shared-cone nodes must also be protected in refsUnion for Invariant 4
+                    for (const auto & sc : sharedCone) addUnique(reg.refsUnion, sc.node);
 
                     if (ms.score > bestAdp) {
                         bestAdp = ms.score;
@@ -2765,6 +2830,70 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 for (int k = K; k < kGradMaxK; ++k) {
                     prob.foDeltaOffset[m * kGradMaxK + k + 1] = static_cast<int>(prob.foDeltaNode.size());
                 }
+            }
+
+            // Phase 1 Acceptance #3: 20-region single-candidate fanout shadow-check assertion
+            // Verifies CSR foDeltas matches exact AIG replacement fanouts node-by-node for all u not in remAll.
+            if (params.gradCheck) {
+                int nRegCheck = std::min(20, M);
+                int strideR = std::max(1, M / std::max(1, nRegCheck));
+                int candChecked = 0, regChecked = 0;
+                for (int m = 0; m < M && regChecked < nRegCheck; m += strideR) {
+                    regChecked++;
+                    const auto & reg = candRegions[finalActiveIdx[m]];
+                    int root = reg.root;
+                    int K = prob.candCount[m];
+                    for (int k = 1; k < K; ++k) {
+                        const auto & gc = reg.cands[k - 1];
+                        // 1) Simulated full-graph fanout from CSR slot (m, k)
+                        std::vector<int> simFo = prob.foBase;
+                        int slot = m * kGradMaxK + k;
+                        for (int idx = prob.foDeltaOffset[slot]; idx < prob.foDeltaOffset[slot + 1]; ++idx) {
+                            simFo[prob.foDeltaNode[idx]] += prob.foDeltaVal[idx];
+                        }
+                        // 2) Exact direct AIG replacement fanout count (delete remAll, insert gc, no cascading GC past leaves)
+                        std::vector<uint8_t> isRem(nObjs, 0);
+                        for (int u : gc.remAll) isRem[u] = 1;
+                        std::vector<int> actFo(nObjs, 0), actNegFo(nObjs, 0);
+                        auto countLit = [&](int lit) {
+                            int u = lit >> 1;
+                            if (u <= 0 || u >= nObjs) return;
+                            actFo[u]++;
+                            if (lit & 1) actNegFo[u]++;
+                        };
+                        auto mapRootLit = [&](int lit) -> int {
+                            if ((lit >> 1) == root && gc.wireLit >= 0) {
+                                return gc.wireLit ^ (lit & 1);
+                            }
+                            return lit;
+                        };
+                        for (int id = nPIs + 1; id < nObjs; ++id) {
+                            if (isRem[id]) continue;
+                            countLit(mapRootLit(f0[id]));
+                            countLit(mapRootLit(f1[id]));
+                        }
+                        for (int l : outs) countLit(mapRootLit(l));
+                        if (gc.wireLit < 0) {
+                            for (const auto & sg : gc.subGates) {
+                                if (sg.src0 >= 0) countLit(sg.src0);
+                                if (sg.src1 >= 0) countLit(sg.src1);
+                            }
+                        }
+                        for (int u = 1; u < nObjs; ++u) {
+                            if (isRem[u]) continue;
+                            int actual = (u <= nPIs && params.piPhaseAware) ? actNegFo[u] : actFo[u];
+                            if (simFo[u] != actual) {
+                                fprintf(stderr,
+                                        "FATAL rw4b-grad SHADOW-CHECK mismatch: m=%d root=%d k=%d wire=%d node=%d(isPI=%d) simFo=%d actualFo=%d foBase=%d\n",
+                                        m, root, k, (gc.wireLit >= 0 ? 1 : 0), u, (u <= nPIs ? 1 : 0),
+                                        simFo[u], actual, prob.foBase[u]);
+                                std::abort();
+                            }
+                        }
+                        candChecked++;
+                    }
+                }
+                printf("rw4b-grad SHADOW-CHECK: checked=%d candidates across %d regions [PASS]\n", candChecked, regChecked);
             }
 
             std::vector<int> chosenCand;
@@ -2997,7 +3126,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             bool allowDup;
             int leaves[4];
             int hitCnt;
-            int hitIds[8];
+            int hitIds[kMaxMffc];
             int match[54];
             std::vector<int> remAll;
             std::vector<int> remStrict;
@@ -3041,7 +3170,8 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 if (!ttOk || !verifyCandFlip(origTT, cls, rt, uPhase, hLib, flip)) continue;
 
                 std::vector<int> remAll, remStrict;
-                collectBoundedMffcHost(root, leaves, nPIs, f0, f1, hFo, remAll, remStrict);
+                std::vector<SharedConeLost> sharedCone;
+                collectBoundedMffcHost(root, leaves, nPIs, f0, f1, hFo, remAll, remStrict, &sharedCone);
 
                 // Compute exact strash match on host
                 int match[54];
@@ -3094,12 +3224,16 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     }
                 }
                 int candRefs[4] = {0, 0, 0, 0}, candRefsNeg[4] = {0, 0, 0, 0};
-                int hitIds[8], hitDelta[8], hitCnt = 0;
+                int hitIds[kMaxMffc], hitDelta[kMaxMffc], hitCnt = 0;
                 auto addHit = [&](int u, int d) {
                     if (u <= 0) return;
                     for (int t = 0; t < hitCnt; ++t) if (hitIds[t] == u) { hitDelta[t] += d; return; }
-                    if (hitCnt < 8) { hitIds[hitCnt] = u; hitDelta[hitCnt] = d; hitCnt++; }
+                    if (hitCnt < kMaxMffc) { hitIds[hitCnt] = u; hitDelta[hitCnt] = d; hitCnt++; }
                 };
+                // P0-1: seed shared-cone lost refs before accumulating positive strash hits
+                for (const auto & sc : sharedCone) {
+                    if (sc.node > nPIs && sc.lostAll > 0) addHit(sc.node, -sc.lostAll);
+                }
                 std::vector<InputEntry> inputs;
                 auto addInput = [&](int u, bool negOnly) {
                     if (u <= 0) return;

@@ -145,7 +145,7 @@
 
 | Phase | 日期 | commit | Slurm ID | 结果摘要 | 是否通过验收 |
 |---|---|---|---|---|---|
-| 0 | | | | | |
+| 0 | 2026-11-30 | `a40676a5` | `66475` | 3/3 确定性双跑逐字节一致 (`byte_eq=True`, `rounds_eq=True`)；9/9 轮全 no-op 断言 (`<1e-3`) 通过；3/3 `cec=PASS`（`c1355`: 290.54ps/552.87/app=164, `c5315`: 355.32ps/1011.97/app=252, `intra_pred_PE`: 1318.21ps/3807.60/app=827）；基线 JSON: `runs/20261130T054311Z-step37b-phase0-baseline-5e1d5b40/output/phase0_baseline.json` | **PASS** |
 | 1 | | | | | |
 | 2 | | | | | |
 | 3 | | | | | |

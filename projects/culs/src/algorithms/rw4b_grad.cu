@@ -600,11 +600,30 @@ __global__ void k_region_grad_and_adam(
     }
 }
 
+__global__ void k_preset_choice_and_exp_fo(
+    int M, const int * d_discChoice, const int * d_candDeltaAnd,
+    const int * d_foDeltaOffset, const int * d_foDeltaNode, const int * d_foDeltaVal,
+    float * d_expFo, int * d_totalDeltaAnd) {
+    int m = blockIdx.x * blockDim.x + threadIdx.x;
+    if (m >= M) return;
+    int bestK = d_discChoice[m];
+    if (bestK > 0) {
+        int slot = m * kGradMaxK + bestK;
+        atomicAdd(d_totalDeltaAnd, d_candDeltaAnd[slot]);
+        int beg = d_foDeltaOffset[slot];
+        int end = d_foDeltaOffset[slot + 1];
+        for (int idx = beg; idx < end; ++idx) {
+            atomicAdd(&d_expFo[d_foDeltaNode[idx]], static_cast<float>(d_foDeltaVal[idx]));
+        }
+    }
+}
+
 // ---------------- Host Orchestrator ----------------
 
 GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & params,
                                  std::vector<int> & chosenCand,
-                                 std::vector<float> * chosenProb) {
+                                 std::vector<float> * chosenProb,
+                                 const DiscGuardFn & guardFn) {
     GradSolveStats stats;
     chosenCand.assign(prob.M, 0);
     if (chosenProb) chosenProb->assign(prob.M, 1.0f);
@@ -1308,48 +1327,44 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         }
     }
 
-    // Module 5.4: GPU Multi-Threshold Discrete Line Search (8 confidence levels)
+    // Module 5.4 + Phase 2 (P0-2): GPU Multi-Threshold Discrete Line Search with Unified Per-Theta Guard
+    // Evaluates each theta AFTER applying the live fanout-spike guard so adpDelta and monotonicity (dHard <= D0)
+    // reflect the exact subset that will be committed.
     const float thetas[8] = {0.35f, 0.50f, 0.65f, 0.75f, 0.85f, 0.92f, 0.96f, 0.985f};
     float bestAdpDelta = 0.0f; // 0.0 = all no-op baseline (strict monotonic non-degradation)
     float bestTheta = -1.0f;
+    float bestDelayPre = depth0;
     float bestDelay = depth0;
     int bestDa = 0;
+    int bestRawCnt = 0;
+    int bestRejCnt = 0;
     std::vector<int> bestChoices(M, 0), tmpChoices(M, 0);
 
-    for (float th : thetas) {
+    auto evalHardDelayFromChoices = [&](const std::vector<int> & choices, int & outDa) -> float {
         int hDa = 0;
         if (params.deterministic) {
             for (int u = 0; u < nObjs; ++u) hExpFoDet[u] = static_cast<float>(prob.foBase[u]);
             for (int m = 0; m < M; ++m) {
-                int K = prob.candCount[m];
-                int base = m * kGradMaxK;
-                int bestK = 0;
-                float bestP = th;
-                for (int k = 1; k < K; ++k) {
-                    float pk = hProb[base + k];
-                    if (pk >= bestP) { bestP = pk; bestK = k; }
-                }
-                tmpChoices[m] = bestK;
-                if (bestK > 0) {
-                    hDa += prob.candDeltaAnd[base + bestK];
-                    int beg = prob.foDeltaOffset[base + bestK];
-                    int end = prob.foDeltaOffset[base + bestK + 1];
-                    for (int e = beg; e < end; ++e) {
+                int ck = choices[m];
+                if (ck > 0) {
+                    int slot = m * kGradMaxK + ck;
+                    hDa += prob.candDeltaAnd[slot];
+                    for (int e = prob.foDeltaOffset[slot]; e < prob.foDeltaOffset[slot + 1]; ++e) {
                         hExpFoDet[prob.foDeltaNode[e]] += static_cast<float>(prob.foDeltaVal[e]);
                     }
                 }
             }
-            CHECK_CUDA(cudaMemcpy(d_discChoice, tmpChoices.data(), M * sizeof(int), cudaMemcpyHostToDevice));
+            CHECK_CUDA(cudaMemcpy(d_discChoice, choices.data(), M * sizeof(int), cudaMemcpyHostToDevice));
             CHECK_CUDA(cudaMemcpy(d_expFo, hExpFoDet.data(), nObjs * sizeof(float), cudaMemcpyHostToDevice));
         } else {
+            CHECK_CUDA(cudaMemcpy(d_discChoice, choices.data(), M * sizeof(int), cudaMemcpyHostToDevice));
             k_init_exp_fo<<<(nObjs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(nObjs, d_foBase, d_expFo);
             CHECK_CUDA(cudaMemset(d_totalDeltaAnd, 0, sizeof(int)));
-            k_discretize_and_exp_fo<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                M, th, d_candCount, d_prob, d_candDeltaAnd, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
-                d_discChoice, d_expFo, d_totalDeltaAnd);
+            k_preset_choice_and_exp_fo<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
+                M, d_discChoice, d_candDeltaAnd, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
+                d_expFo, d_totalDeltaAnd);
             CHECK_CUDA(cudaMemcpy(&hDa, d_totalDeltaAnd, sizeof(int), cudaMemcpyDeviceToHost));
         }
-
         for (int l = 1; l <= maxLv; ++l) {
             int cnt = lvOff[l + 1] - lvOff[l];
             if (cnt <= 0) continue;
@@ -1364,18 +1379,53 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         float dHard = hPoArr[0];
         for (int i = 1; i < nPOs; ++i)
             if (hPoArr[i] > dHard) dHard = hPoArr[i];
+        outDa = hDa;
+        return dHard;
+    };
+
+    for (float th : thetas) {
+        int rawCnt = 0;
+        for (int m = 0; m < M; ++m) {
+            int K = prob.candCount[m];
+            int base = m * kGradMaxK;
+            int bestK = 0;
+            float bestP = th;
+            for (int k = 1; k < K; ++k) {
+                float pk = hProb[base + k];
+                if (pk >= bestP) { bestP = pk; bestK = k; }
+            }
+            tmpChoices[m] = bestK;
+            if (bestK > 0) rawCnt++;
+        }
+        if (rawCnt == 0) continue;
+
+        int daPre = 0;
+        float dHardPre = evalHardDelayFromChoices(tmpChoices, daPre);
+
+        int rejCnt = 0;
+        int hDa = daPre;
+        float dHard = dHardPre;
+        if (guardFn) {
+            rejCnt = guardFn(tmpChoices, hProb);
+            if (rejCnt > 0) {
+                dHard = evalHardDelayFromChoices(tmpChoices, hDa);
+            }
+        }
+
+        // Strict post-guard delay monotonicity: dHard(post-guard) <= D0 + 1e-3
+        if (dHard > depth0 + 1e-3f) continue;
 
         float adpDelta = wTotal * ((dHard - depth0) / depth0) +
                          static_cast<float>(hDa) / static_cast<float>(nNodes);
         if (adpDelta < bestAdpDelta - 1e-7f) {
             bestAdpDelta = adpDelta;
             bestTheta = th;
+            bestDelayPre = dHardPre;
             bestDelay = dHard;
             bestDa = hDa;
-            if (!params.deterministic) {
-                CHECK_CUDA(cudaMemcpy(tmpChoices.data(), d_discChoice, M * sizeof(int), cudaMemcpyDeviceToHost));
-            }
-            bestChoices.swap(tmpChoices);
+            bestRawCnt = rawCnt;
+            bestRejCnt = rejCnt;
+            bestChoices = tmpChoices;
         }
     }
 
@@ -1391,10 +1441,13 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     auto tLoop2 = std::chrono::steady_clock::now();
     stats.msDiscSearch = std::chrono::duration<double, std::milli>(tLoop2 - tLoop1).count();
     stats.bestTheta = bestTheta;
+    stats.bestDiscDelayPre = bestDelayPre;
     stats.bestDiscDelay = bestDelay;
     stats.bestDiscDeltaAnd = bestDa;
     stats.bestDiscAdpDelta = bestAdpDelta;
+    stats.selectedRaw = bestRawCnt;
     stats.selectedNonZero = nonZero;
+    stats.guardRejected = bestRejCnt;
 
     // Free device buffers
     cudaFree(d_f0); cudaFree(d_f1); cudaFree(d_outs); cudaFree(d_foBase);

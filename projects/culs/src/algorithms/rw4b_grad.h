@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include "algorithms/rw4b.h"
@@ -65,16 +66,22 @@ struct GradSolveStats {
     double finalLoss = 0.0;
     float avgMaxProb = 0.0f;
     float bestTheta = -1.0f;
+    float bestDiscDelayPre = 0.0f;
     float bestDiscDelay = 0.0f;
     int bestDiscDeltaAnd = 0;
     float bestDiscAdpDelta = 0.0f;
+    int selectedRaw = 0;
     int selectedNonZero = 0;
+    int guardRejected = 0;
     double msGradLoop = 0.0;
     double msDiscSearch = 0.0;
 };
 
+using DiscGuardFn = std::function<int(std::vector<int> & choices, const std::vector<float> & hProb)>;
+
 GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & params,
                                  std::vector<int> & chosenCand,
-                                 std::vector<float> * chosenProb = nullptr);
+                                 std::vector<float> * chosenProb = nullptr,
+                                 const DiscGuardFn & guardFn = nullptr);
 
 } // namespace rw4b

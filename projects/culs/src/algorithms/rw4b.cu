@@ -2896,68 +2896,84 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 printf("rw4b-grad SHADOW-CHECK: checked=%d candidates across %d regions [PASS]\n", candChecked, regChecked);
             }
 
-            std::vector<int> chosenCand;
-            std::vector<float> chosenProb;
-            GradSolveStats gStats = solveJointGradGPU(prob, params, chosenCand, &chosenProb);
-
-            // Post-discretization Live Fanout-Spike Guard (ordered by descending gradient confidence)
-            // Prevents multi-region simultaneous fanout pileups on shared off-critical nets (ASAP7 slew cliff).
-            int guardedApplied = 0;
-            std::vector<uint8_t> finalDelStrict(nObjs, 0);
-            std::vector<const GradCandHost *> chosenOp(nObjs, nullptr);
-            if (gStats.selectedNonZero > 0) {
+            // Phase 2 (P0-2): Unified per-theta live fanout-spike guard callback inside discrete line search
+            auto hLoad = [](int fo) { return fo > 1 ? (fo - 1) : 0; };
+            DiscGuardFn guardCb = [&](std::vector<int> & choices, const std::vector<float> & hProb) -> int {
+                if (!params.fanoutBudget) return 0;
                 std::vector<int> selRegions;
-                selRegions.reserve(gStats.selectedNonZero);
+                selRegions.reserve(M);
                 for (int m = 0; m < M; ++m) {
-                    if (chosenCand[m] > 0) selRegions.push_back(m);
+                    if (choices[m] > 0) selRegions.push_back(m);
                 }
+                if (selRegions.empty()) return 0;
                 std::sort(selRegions.begin(), selRegions.end(), [&](int a, int b) {
-                    if (chosenProb[a] != chosenProb[b]) return chosenProb[a] > chosenProb[b];
-                    return candRegions[finalActiveIdx[a]].weight > candRegions[finalActiveIdx[b]].weight;
+                    float pa = hProb[a * kGradMaxK + choices[a]];
+                    float pb = hProb[b * kGradMaxK + choices[b]];
+                    if (pa != pb) return pa > pb;
+                    if (candRegions[finalActiveIdx[a]].weight != candRegions[finalActiveIdx[b]].weight)
+                        return candRegions[finalActiveIdx[a]].weight > candRegions[finalActiveIdx[b]].weight;
+                    return a < b;
                 });
-
-                auto hLoad = [](int fo) { return fo > 1 ? (fo - 1) : 0; };
                 std::vector<int> accFo(nObjs, 0);
+                int rejected = 0;
                 for (int m : selRegions) {
-                    int ck = chosenCand[m];
+                    int ck = choices[m];
                     const auto & reg = candRegions[finalActiveIdx[m]];
                     const auto & gc = reg.cands[ck - 1];
                     bool ok = true;
-                    if (params.fanoutBudget) {
-                        for (const auto & kv : gc.foDeltas) {
-                            int u = kv.first, d = kv.second;
-                            if (d <= 0) continue;
-                            bool negOnly = (u <= nPIs && params.piPhaseAware);
-                            float coef = (u <= nPIs)
-                                ? params.piFanoutAlpha
-                                : (params.slewBeta > 0.0f ? params.fanoutAlpha * (1.0f + params.slewBeta * hSlewIn[u]) : params.fanoutAlpha);
-                            if (coef <= 0.0f) continue;
-                            int base = prob.foBase[u];
-                            int nCnt = std::max(0, base + accFo[u] + d);
-                            float inc = coef * static_cast<float>(hLoad(nCnt) - hLoad(base));
-                            if (inc > 1e-6f && !(nCnt <= params.fanoutPivot && inc <= 0.5f)) {
-                                float so = querySlackOtherHost(u, negOnly, nObjs, depth, params.piPhaseAware, gc.remAll,
-                                                               hFoOff, hFoEdge, hArr, hReq, hGd, hNegExtra, hTop3, hNegTop3);
-                                if (so < kInf * 0.5f && inc > std::max(0.0f, so) + params.budgetTol) {
-                                    ok = false;
-                                    break;
-                                }
+                    for (const auto & kv : gc.foDeltas) {
+                        int u = kv.first, d = kv.second;
+                        if (d <= 0) continue;
+                        bool negOnly = (u <= nPIs && params.piPhaseAware);
+                        float coef = (u <= nPIs)
+                            ? params.piFanoutAlpha
+                            : (params.slewBeta > 0.0f ? params.fanoutAlpha * (1.0f + params.slewBeta * hSlewIn[u]) : params.fanoutAlpha);
+                        if (coef <= 0.0f) continue;
+                        int base = prob.foBase[u];
+                        int nCnt = std::max(0, base + accFo[u] + d);
+                        float inc = coef * static_cast<float>(hLoad(nCnt) - hLoad(base));
+                        if (inc > 1e-6f && !(nCnt <= params.fanoutPivot && inc <= 0.5f)) {
+                            float so = querySlackOtherHost(u, negOnly, nObjs, depth, params.piPhaseAware, gc.remAll,
+                                                           hFoOff, hFoEdge, hArr, hReq, hGd, hNegExtra, hTop3, hNegTop3);
+                            if (so < kInf * 0.5f && inc > std::max(0.0f, so) + params.budgetTol) {
+                                ok = false;
+                                break;
                             }
                         }
                     }
-                    if (!ok) continue;
+                    if (!ok) {
+                        choices[m] = 0;
+                        rejected++;
+                        continue;
+                    }
                     for (const auto & kv : gc.foDeltas) accFo[kv.first] += kv.second;
-                    chosenOp[reg.root] = &gc;
-                    for (int u : gc.remStrict) finalDelStrict[u] = 1;
-                    guardedApplied++;
                 }
+                return rejected;
+            };
+
+            std::vector<int> chosenCand;
+            std::vector<float> chosenProb;
+            GradSolveStats gStats = solveJointGradGPU(prob, params, chosenCand, &chosenProb, guardCb);
+
+            int guardedApplied = 0;
+            std::vector<uint8_t> finalDelStrict(nObjs, 0);
+            std::vector<const GradCandHost *> chosenOp(nObjs, nullptr);
+            for (int m = 0; m < M; ++m) {
+                int ck = chosenCand[m];
+                if (ck <= 0) continue;
+                const auto & reg = candRegions[finalActiveIdx[m]];
+                const auto & gc = reg.cands[ck - 1];
+                chosenOp[reg.root] = &gc;
+                for (int u : gc.remStrict) finalDelStrict[u] = 1;
+                guardedApplied++;
             }
 
             if (params.verbose >= 1) {
-                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) dAND=%d grad=%.1fms disc=%.1fms\n",
-                       rnd + 1, M, guardedApplied, gStats.selectedNonZero, gStats.bestTheta, gStats.avgMaxProb,
+                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
+                       rnd + 1, M, guardedApplied, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
                        gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth,
-                       gStats.bestDiscDeltaAnd, gStats.msGradLoop, gStats.msDiscSearch);
+                       gStats.bestDiscDeltaAnd, gStats.msGradLoop, gStats.msDiscSearch,
+                       gStats.guardRejected, gStats.bestDiscDelayPre);
             }
 
             if (guardedApplied == 0) {

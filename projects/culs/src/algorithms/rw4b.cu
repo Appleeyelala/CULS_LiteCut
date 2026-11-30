@@ -2189,9 +2189,26 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             thrust::device_ptr<int> foPtr(d_fo);
             thrust::device_ptr<int> offPtr(d_foOff);
             thrust::exclusive_scan(foPtr, foPtr + nObjs + 1, offPtr);
-            CHECK_CUDA(cudaMemcpy(d_foCursor, d_foOff, (nObjs + 1) * sizeof(int), cudaMemcpyDeviceToDevice));
-            scatterFanoutsKernel<<<(maxWork + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
-                d_f0, d_f1, d_outs, nPIs, nObjs, nPOs, d_foCursor, d_foEdge);
+            if (params.deterministic) {
+                std::vector<int> hFoOffDet(nObjs + 1), hFoEdgeDet(totalEdges, 0);
+                CHECK_CUDA(cudaMemcpy(hFoOffDet.data(), d_foOff, (nObjs + 1) * sizeof(int), cudaMemcpyDeviceToHost));
+                std::vector<int> cur = hFoOffDet;
+                for (int v = nPIs + 1; v < nObjs; ++v) {
+                    int l0 = f0[v], l1 = f1[v];
+                    hFoEdgeDet[cur[l0 >> 1]++] = (v << 1) | (l0 & 1);
+                    hFoEdgeDet[cur[l1 >> 1]++] = (v << 1) | (l1 & 1);
+                }
+                for (int i = 0; i < nPOs; ++i) {
+                    int l = outs[i];
+                    hFoEdgeDet[cur[l >> 1]++] = ((nObjs + i) << 1) | (l & 1);
+                }
+                if (totalEdges > 0)
+                    CHECK_CUDA(cudaMemcpy(d_foEdge, hFoEdgeDet.data(), totalEdges * sizeof(int), cudaMemcpyHostToDevice));
+            } else {
+                CHECK_CUDA(cudaMemcpy(d_foCursor, d_foOff, (nObjs + 1) * sizeof(int), cudaMemcpyDeviceToDevice));
+                scatterFanoutsKernel<<<(maxWork + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
+                    d_f0, d_f1, d_outs, nPIs, nObjs, nPOs, d_foCursor, d_foEdge);
+            }
         }
         initPIsKernel<<<(nPIs + 1 + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
             nPIs, d_fo, d_negFo, params.piFanoutAlpha, params.piPhaseAware,
@@ -2227,20 +2244,78 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
         if (nPOs > 0) {
             initReqPOKernel<<<(nPOs + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
                 d_outs, nPOs, nPIs, depth, d_negExtra, params.piPhaseAware, d_req, d_reqNeg);
-            initSensPOKernel<<<(nPOs + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
-                d_outs, nPOs, depth, tau, d_arr, d_negExtra, params.piPhaseAware, d_sens, d_phi);
-            CHECK_CUDA(cudaMemcpy(&phi, d_phi, sizeof(float), cudaMemcpyDeviceToHost));
-            if (phi < 1e-6f) phi = 1.0f;
+            if (!params.deterministic) {
+                initSensPOKernel<<<(nPOs + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
+                    d_outs, nPOs, depth, tau, d_arr, d_negExtra, params.piPhaseAware, d_sens, d_phi);
+                CHECK_CUDA(cudaMemcpy(&phi, d_phi, sizeof(float), cudaMemcpyDeviceToHost));
+                if (phi < 1e-6f) phi = 1.0f;
+            }
         }
         for (int l = maxLv; l >= 1; --l) {
             int cnt = lvOff[l + 1] - lvOff[l];
             if (cnt <= 0) continue;
             propagateReqLevelKernel<<<(cnt + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
                 lvOff[l], cnt, nPIs, d_f0, d_f1, d_gd, d_negExtra, params.piPhaseAware, d_req, d_reqNeg);
-            propagateSensLevelKernel<<<(cnt + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
-                lvOff[l], cnt, tau, d_f0, d_f1, d_arr, d_negExtra, params.piPhaseAware, d_sens);
+            if (!params.deterministic) {
+                propagateSensLevelKernel<<<(cnt + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
+                    lvOff[l], cnt, tau, d_f0, d_f1, d_arr, d_negExtra, params.piPhaseAware, d_sens);
+            }
         }
-        if (params.slewBeta > 0.0f) {
+        if (params.deterministic) {
+            std::vector<float> hArrDet(nObjs), hNegExtraDet(nObjs), hSensDet(nObjs, 0.0f);
+            std::vector<float> hSlewCoefDet(nObjs, 0.0f), hSlewCoefNegDet(nPIs + 1, 0.0f);
+            std::vector<int> hFoDet(nObjs), hSlewArgDet(nObjs);
+            CHECK_CUDA(cudaMemcpy(hArrDet.data(), d_arr, nObjs * sizeof(float), cudaMemcpyDeviceToHost));
+            CHECK_CUDA(cudaMemcpy(hNegExtraDet.data(), d_negExtra, nObjs * sizeof(float), cudaMemcpyDeviceToHost));
+            CHECK_CUDA(cudaMemcpy(hFoDet.data(), d_fo, nObjs * sizeof(int), cudaMemcpyDeviceToHost));
+            CHECK_CUDA(cudaMemcpy(hSlewArgDet.data(), d_slewArg, nObjs * sizeof(int), cudaMemcpyDeviceToHost));
+            auto hEdgeArr = [&](int lit) {
+                int s = lit >> 1;
+                return hArrDet[s] + ((params.piPhaseAware && (lit & 1)) ? hNegExtraDet[s] : 0.0f);
+            };
+            float phiSum = 0.0f;
+            for (int i = 0; i < nPOs; ++i) {
+                int lit = outs[i];
+                float w = std::exp((hEdgeArr(lit) - depth) / tau);
+                hSensDet[lit >> 1] += w;
+                phiSum += w;
+            }
+            phi = (phiSum >= 1e-6f) ? phiSum : 1.0f;
+            for (int l = maxLv; l >= 1; --l) {
+                for (int id = lvOff[l]; id < lvOff[l + 1]; ++id) {
+                    float s = hSensDet[id];
+                    if (s == 0.0f) continue;
+                    int l0 = f0[id], l1 = f1[id];
+                    float a0 = hEdgeArr(l0), a1 = hEdgeArr(l1);
+                    float mx = a0 >= a1 ? a0 : a1;
+                    float w0 = std::exp((a0 - mx) / tau), w1 = std::exp((a1 - mx) / tau);
+                    float denom = w0 + w1;
+                    hSensDet[l0 >> 1] += s * (w0 / denom);
+                    hSensDet[l1 >> 1] += s * (w1 / denom);
+                }
+            }
+            if (params.slewBeta > 0.0f) {
+                for (int g = nPIs + 1; g < nObjs; ++g) {
+                    float s = hSensDet[g];
+                    if (s == 0.0f) continue;
+                    float ld = hFoDet[g] > 1 ? static_cast<float>(hFoDet[g] - 1) : 0.0f;
+                    if (ld == 0.0f) continue;
+                    int arg = hSlewArgDet[g];
+                    if (arg < 0) continue;
+                    int lit = (arg == 0) ? f0[g] : f1[g];
+                    int src = lit >> 1;
+                    float c = s * params.fanoutAlpha * params.slewBeta * ld;
+                    if (src <= nPIs) {
+                        if (params.piPhaseAware && (lit & 1)) hSlewCoefNegDet[src] += c;
+                    } else {
+                        hSlewCoefDet[src] += c;
+                    }
+                }
+            }
+            CHECK_CUDA(cudaMemcpy(d_sens, hSensDet.data(), nObjs * sizeof(float), cudaMemcpyHostToDevice));
+            CHECK_CUDA(cudaMemcpy(d_slewCoef, hSlewCoefDet.data(), nObjs * sizeof(float), cudaMemcpyHostToDevice));
+            CHECK_CUDA(cudaMemcpy(d_slewCoefNeg, hSlewCoefNegDet.data(), (nPIs + 1) * sizeof(float), cudaMemcpyHostToDevice));
+        } else if (params.slewBeta > 0.0f) {
             slewCouplingKernel<<<(nNodes + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
                 nPIs, nObjs, params.fanoutAlpha, params.slewBeta, params.piPhaseAware,
                 d_f0, d_f1, d_fo, d_slewArg, d_sens, d_slewCoef, d_slewCoefNeg);

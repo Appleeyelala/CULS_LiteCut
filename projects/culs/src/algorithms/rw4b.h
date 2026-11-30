@@ -37,6 +37,7 @@ struct Rw4BParams {
     float foIncLam = 0.0f;  // Stage B: optional bounded linear net-fanout-increase penalty weight
     float foIncTh = 6.0f;   // Stage B: free fanout ceiling B(u) = max(fo_base(u), foIncTh)
     bool noFoGrad = false;  // Stage B ablation: zero out Path 2 fanout-coupled adjoint gradient (g_fo = 0)
+    bool deterministic = false; // Phase 0: deterministic host-ordered reductions (bit-exact reproducible)
     int verbose = 1;
 };
 

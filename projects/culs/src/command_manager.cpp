@@ -122,6 +122,13 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     float foIncTh = 6.0f;
     bool noFoGrad = false;
     bool deterministic = false;
+    float gradLamArea = 1.0f;
+    float gradZ0 = 2.5f;
+    float gradTauPFinal = 0.45f;
+    float gradStepClip = 0.35f;
+    float gradTauFo = 0.1f;
+    std::string gradThetas = "0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985";
+    std::string gradOptim = "adam";
 
     CLI::App parser("Perform GPU fanout-aware global sensitivity 4B rewrite");
     parser.add_option("-r", rounds, descWithDefault("number of rounds", rounds));
@@ -143,6 +150,13 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_option("--fo-inc-th", foIncTh, descWithDefault("Stage B: free fanout ceiling threshold F_th", foIncTh));
     parser.add_flag("--no-fo-grad", noFoGrad, descWithDefault("Stage B ablation: disable Path 2 fanout adjoint gradient (g_fo=0)", noFoGrad));
     parser.add_flag("--deterministic", deterministic, descWithDefault("Stage B: deterministic reductions for bit-exact reproducibility", deterministic));
+    parser.add_option("--grad-lam-area", gradLamArea, descWithDefault("Stage B: area loss weight", gradLamArea));
+    parser.add_option("--z0", gradZ0, descWithDefault("Stage B: warm-start no-op logit z_{m,0}", gradZ0));
+    parser.add_option("--tau-p-final", gradTauPFinal, descWithDefault("Stage B: final softmax temperature tauP", gradTauPFinal));
+    parser.add_option("--step-clip", gradStepClip, descWithDefault("Stage B: per-step logit update clip", gradStepClip));
+    parser.add_option("--tau-fo", gradTauFo, descWithDefault("Stage B: SoftPlus fanout smoothing tau_fo", gradTauFo));
+    parser.add_option("--thetas", gradThetas, descWithDefault("Stage B: comma-separated discrete line search thresholds", gradThetas));
+    parser.add_option("--optim", gradOptim, descWithDefault("Stage B: optimizer (adam or sgd)", gradOptim));
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));
     parser.add_flag("-m", structMacro, descWithDefault("v3-gated GPU struct macro {orig,bal,rfz,bal_rfz}", structMacro));
     parser.add_flag("--no-budget", noBudget, descWithDefault("disable slack_other hard fanout budget guard", noBudget));
@@ -155,7 +169,8 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
 
     int macroMode = structMacro ? 2 : (condBalance ? 1 : 0);
     aigman.rw4b(rounds, fanoutAlpha, piFanoutAlpha, slewBeta, lamArea, macroMode, noBudget, legacyV1, foCap,
-                !noAdp, adpW, slackKappa, jointGrad, gradSteps, gradCheck, tnsRho, discLam, gradLr, foIncLam, foIncTh, noFoGrad, deterministic);
+                !noAdp, adpW, slackKappa, jointGrad, gradSteps, gradCheck, tnsRho, discLam, gradLr, foIncLam, foIncTh,
+                noFoGrad, deterministic, gradLamArea, gradZ0, gradTauPFinal, gradStepClip, gradTauFo, gradThetas, gradOptim);
     return 0;
 }
 

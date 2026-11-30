@@ -28,7 +28,11 @@ public:
               bool adpScore = true, float adpW = 2.0f, float slackKappa = 2.0f,
               bool jointGrad = false, int gradSteps = 25, bool gradCheck = false,
               float tnsRho = 0.85f, float discLam = 0.30f, float gradLr = 0.20f,
-              float foIncLam = 0.0f, float foIncTh = 6.0f, bool noFoGrad = false, bool deterministic = false);
+              float foIncLam = 0.0f, float foIncTh = 6.0f, bool noFoGrad = false, bool deterministic = false,
+              float gradLamArea = 1.0f, float gradZ0 = 2.5f, float gradTauPFinal = 0.45f,
+              float gradStepClip = 0.35f, float gradTauFo = 0.1f,
+              const std::string & gradThetas = "0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985",
+              const std::string & gradOptim = "adam");
     void refactor(bool fAlgMFFC = false, bool fUseZeros = false, int cutSize = 12);
     void resub(bool fUseZeros = false, bool fUseConstr = true, bool fUpdateLevel = false, int cutSize = 8, int addNodes = 1);
 

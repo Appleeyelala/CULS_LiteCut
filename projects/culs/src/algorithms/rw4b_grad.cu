@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -713,12 +715,12 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         CHECK_CUDA(cudaMemcpy(d_foDeltaVal, prob.foDeltaVal.data(), nnz * sizeof(int), cudaMemcpyHostToDevice));
     }
 
-    // Start near the true original circuit (p(no-op) ~ 0.75..0.92) so simultaneous
-    // fractional fanout deltas never cause a 50x fanout explosion at t=1.
+    // Warm-start logits at configurable z0 (default 2.5)
+    const float z0Val = params.gradZ0;
     auto initWarmLogits = [&](std::vector<float> & zVec) {
         std::fill(zVec.begin(), zVec.end(), 0.0f);
         for (int m = 0; m < M; ++m) {
-            zVec[m * kGradMaxK + 0] = 2.5f;
+            zVec[m * kGradMaxK + 0] = z0Val;
         }
     };
     std::vector<float> hLogits(MK, 0.0f);
@@ -736,11 +738,18 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     const float depth0 = std::max(prob.depth0, 1.0f);
     const float tau0 = std::max(prob.tau0, 1.0f);
     const float tTarget = params.tnsRho * depth0;
-    const float lamArea = 1.0f;
-    // Bounded linear smooth net-fanout-increase penalty:
-    // L_fo_inc = (lamFo / |V0|) * sum_u SoftPlus_0.1(E[fo(u)] - max(fo_base(u), fTh))
+    const float lamArea = params.gradLamArea;
     const float lamFo = params.foIncLam;
     const float fTh = params.foIncTh;
+    const float tauFo = params.gradTauFo;
+    const float stepClip = params.gradStepClip;
+    const float tauPFinal = params.gradTauPFinal;
+    const bool useSgd = (params.gradOptim == "sgd");
+    if (params.verbose >= 1) {
+        printf("rw4b-grad cfg: optim=%s lr=%.3f steps=%d lamArea=%.3f z0=%.2f tauPFinal=%.2f stepClip=%.2f tauFo=%.2f discLam=%.2f foIncLam=%.2f\n",
+               params.gradOptim.c_str(), params.gradLr, params.gradSteps, lamArea, z0Val,
+               tauPFinal, stepClip, tauFo, params.discLam, lamFo);
+    }
 
     std::vector<float> hPoArr(nPOs, 0.0f);
     float poNorm = 1.0f;
@@ -816,14 +825,14 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             int cnt = lvOff[l + 1] - lvOff[l];
             if (cnt <= 0) continue;
             k_fwd_level<<<(cnt + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, gamma, gammaS, kTauFo, piPhaseAware,
+                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, gamma, gammaS, tauFo, piPhaseAware,
                 d_f0, d_f1, d_isRegionRoot, d_candCount, d_candWireLit, d_candNumGates,
                 d_candSubGates, d_prob, d_expFo, d_arr, d_slew, d_slewIn, d_fwdW,
                 d_candArr, d_candOutSlew, d_candRootInSlew, d_candFwdW);
         }
 
         k_extract_po_arr<<<(nPOs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-            nPOs, nPIs, piAlpha, kTauFo, piPhaseAware, false, d_outs, d_expFo, d_arr, d_slew, d_poArr);
+            nPOs, nPIs, piAlpha, tauFo, piPhaseAware, false, d_outs, d_expFo, d_arr, d_slew, d_poArr);
         CHECK_CUDA(cudaMemcpy(hPoArr.data(), d_poArr, nPOs * sizeof(float), cudaMemcpyDeviceToHost));
         float poMax = hPoArr[0];
         for (int i = 1; i < nPOs; ++i)
@@ -862,7 +871,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             if (lamFo > 0.0f) {
                 for (int u = 1; u < nObjs; ++u) {
                     float bU = std::max(static_cast<float>(prob.foBase[u]), fTh);
-                    float sp = hSoftplusF(hExpFoDet[u] - bU, kTauFo);
+                    float sp = hSoftplusF(hExpFoDet[u] - bU, tauFo);
                     hLoss[3] += static_cast<double>(lamFo) * static_cast<double>(sp) * invV0;
                 }
             }
@@ -872,7 +881,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                 nPOs, poMax, gammaPo, tTarget, d_poArr, d_lossBuf + 0, d_lossBuf + 1);
             int maxAux = std::max(M, nObjs);
             k_aux_loss_terms<<<(maxAux + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                M, nObjs, nNodes, lamArea, lamFo, fTh, kTauFo, discLam,
+                M, nObjs, nNodes, lamArea, lamFo, fTh, tauFo, discLam,
                 d_candCount, d_candDeltaAnd, d_foBase, d_prob, d_expFo,
                 d_lossBuf + 2, d_lossBuf + 3, d_lossBuf + 4);
             CHECK_CUDA(cudaMemcpy(hLoss, d_lossBuf, 5 * sizeof(double), cudaMemcpyDeviceToHost));
@@ -921,7 +930,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                         float gA = hGArrDet[v], gS = hGSlewDet[v];
                         if (gA == 0.0f && gS == 0.0f) continue;
                         int m = prob.isRegionRoot[v];
-                        float ldV = hSoftplusF(hExpFoDet[v] - 1.0f, kTauFo);
+                        float ldV = hSoftplusF(hExpFoDet[v] - 1.0f, tauFo);
                         if (m < 0) {
                             if (gA == 0.0f) continue;
                             float wa0 = hFwdWDet[v * 2 + 0], ws0 = hFwdWDet[v * 2 + 1];
@@ -981,7 +990,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                     int cnt = lvOff[l + 1] - lvOff[l];
                     if (cnt <= 0) continue;
                     k_bwd_level<<<(cnt + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                        lvOff[l], cnt, nPIs, alpha, beta, kTauFo, piPhaseAware,
+                        lvOff[l], cnt, nPIs, alpha, beta, tauFo, piPhaseAware,
                         d_f0, d_f1, d_isRegionRoot, d_candCount, d_candWireLit, d_candNumGates,
                         d_candSubGates, d_prob, d_expFo, d_fwdW, d_candFwdW,
                         d_gArr, d_gSlew, d_gPiNegArr, d_gPiNegSlew);
@@ -992,16 +1001,50 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                 CHECK_CUDA(cudaMemset(d_gFo, 0, nObjs * sizeof(float)));
             } else {
                 k_fanout_grad<<<(nObjs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                    nPIs, nObjs, nNodes, alpha, piAlpha, beta, lamFo, fTh, kTauFo,
+                    nPIs, nObjs, nNodes, alpha, piAlpha, beta, lamFo, fTh, tauFo,
                     d_isRegionRoot, d_candCount, d_candWireLit, d_foBase, d_prob, d_expFo, d_slewIn, d_candRootInSlew,
                     d_gArr, d_gSlew, d_gPiNegArr, d_gPiNegSlew, d_gFo);
             }
 
-            k_region_grad_and_adam<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                M, nNodes, tauP, lamArea, discLam, params.gradLr, kStepClip, stepIdx, doUpdate,
-                d_regionRoot, d_candCount, d_candDeltaAnd, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
-                d_prob, d_candArr, d_candOutSlew, d_gArr, d_gSlew, d_gFo,
-                d_logits, d_adamM, d_adamV, d_gLogits);
+            if (useSgd && doUpdate) {
+                k_region_grad_and_adam<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
+                    M, nNodes, tauP, lamArea, discLam, params.gradLr, stepClip, stepIdx, false,
+                    d_regionRoot, d_candCount, d_candDeltaAnd, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
+                    d_prob, d_candArr, d_candOutSlew, d_gArr, d_gSlew, d_gFo,
+                    d_logits, d_adamM, d_adamV, d_gLogits);
+                std::vector<float> hGradSgd(MK, 0.0f);
+                CHECK_CUDA(cudaMemcpy(hGradSgd.data(), d_gLogits, MK * sizeof(float), cudaMemcpyDeviceToHost));
+                CHECK_CUDA(cudaMemcpy(hLogits.data(), d_logits, MK * sizeof(float), cudaMemcpyDeviceToHost));
+                double sumSq = 0.0;
+                int activeCnt = 0;
+                for (int m = 0; m < M; ++m) {
+                    int K = prob.candCount[m];
+                    for (int k = 0; k < K; ++k) {
+                        double g = static_cast<double>(hGradSgd[m * kGradMaxK + k]);
+                        sumSq += g * g;
+                        activeCnt++;
+                    }
+                }
+                double rms = std::sqrt(sumSq / static_cast<double>(std::max(1, activeCnt)));
+                double scale = static_cast<double>(params.gradLr) / (1e-6 + rms);
+                for (int m = 0; m < M; ++m) {
+                    int K = prob.candCount[m];
+                    for (int k = 0; k < K; ++k) {
+                        int slot = m * kGradMaxK + k;
+                        float dz = static_cast<float>(scale * static_cast<double>(hGradSgd[slot]));
+                        if (dz > stepClip) dz = stepClip;
+                        if (dz < -stepClip) dz = -stepClip;
+                        hLogits[slot] -= dz;
+                    }
+                }
+                CHECK_CUDA(cudaMemcpy(d_logits, hLogits.data(), MK * sizeof(float), cudaMemcpyHostToDevice));
+            } else {
+                k_region_grad_and_adam<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
+                    M, nNodes, tauP, lamArea, discLam, params.gradLr, stepClip, stepIdx, doUpdate,
+                    d_regionRoot, d_candCount, d_candDeltaAnd, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
+                    d_prob, d_candArr, d_candOutSlew, d_gArr, d_gSlew, d_gFo,
+                    d_logits, d_adamM, d_adamV, d_gLogits);
+            }
         }
         return totalLoss;
     };
@@ -1245,13 +1288,14 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         CHECK_CUDA(cudaMemcpy(d_logits, hLogits.data(), MK * sizeof(float), cudaMemcpyHostToDevice));
     }
 
-    // Main Inner Joint Gradient Loop (3-Stage Annealing Schedule)
+    // Main Inner Joint Gradient Loop (3-Stage Annealing Schedule, parameterized tauPFinal & T=1 consistent)
     const int T = std::max(1, params.gradSteps);
+    float lastTauP = 1.0f;
+    float midTauP = 1.0f - (1.0f - tauPFinal) * (0.30f / 0.55f);
     for (int t = 1; t <= T; ++t) {
-        float frac = static_cast<float>(t - 1) / static_cast<float>(std::max(1, T - 1));
+        float frac = (T == 1) ? 0.0f : (static_cast<float>(t - 1) / static_cast<float>(T - 1));
         float t1, t2, gamma, gammaS, tauP, discLam;
         if (frac <= 0.40f) {
-            // Stage 1: Global negotiation (TNS-heavy, wide LSE, magnet OFF)
             t1 = 0.85f * wTotal;
             t2 = 0.15f * wTotal;
             gamma = 1.5f * tau0;
@@ -1259,33 +1303,32 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             tauP = 1.0f;
             discLam = 0.0f;
         } else if (frac <= 0.72f) {
-            // Stage 2: Bottleneck focus (transition TNS -> WNS, anneal tau, warm magnet)
             float u = (frac - 0.40f) / 0.32f;
             t1 = (0.85f - 0.45f * u) * wTotal;
             t2 = wTotal - t1;
             gamma = (1.5f - 0.5f * u) * tau0;
             gammaS = 1.0f - 0.3f * u;
-            tauP = 1.0f - 0.30f * u;
+            tauP = 1.0f - (1.0f - midTauP) * u;
             discLam = 0.35f * params.discLam * u;
         } else {
-            // Stage 3: Discretization pull-in (WNS-heavy, sharp tau, full Gini magnet)
             float u = (frac - 0.72f) / 0.28f;
             t1 = (0.40f - 0.15f * u) * wTotal;
             t2 = wTotal - t1;
             gamma = (1.0f - 0.5f * u) * tau0;
             gammaS = 0.7f - 0.3f * u;
-            tauP = 0.70f - 0.25f * u;
+            tauP = midTauP - (midTauP - tauPFinal) * u;
             discLam = (0.35f + 0.65f * u) * params.discLam;
         }
+        lastTauP = tauP;
         double loss = runStep(tauP, gamma, gammaS, gamma, t1, t2, discLam, true, true, t, t == 1);
         if (t == 1) stats.initLoss = loss;
         if (t == T) stats.finalLoss = loss;
     }
 
-    // Final probabilities at final tauP=0.45
+    // Final probabilities at final scheduled temperature (consistent for T=1 as well)
     k_init_exp_fo<<<(nObjs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(nObjs, d_foBase, d_expFo);
     k_softmax_and_exp_fo<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-        M, 0.45f, d_candCount, d_logits, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal, d_prob, d_expFo);
+        M, lastTauP, d_candCount, d_logits, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal, d_prob, d_expFo);
     CHECK_CUDA(cudaDeviceSynchronize());
     auto tLoop1 = std::chrono::steady_clock::now();
     stats.msGradLoop = std::chrono::duration<double, std::milli>(tLoop1 - tLoop0).count();
@@ -1330,7 +1373,16 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     // Module 5.4 + Phase 2 (P0-2): GPU Multi-Threshold Discrete Line Search with Unified Per-Theta Guard
     // Evaluates each theta AFTER applying the live fanout-spike guard so adpDelta and monotonicity (dHard <= D0)
     // reflect the exact subset that will be committed.
-    const float thetas[8] = {0.35f, 0.50f, 0.65f, 0.75f, 0.85f, 0.92f, 0.96f, 0.985f};
+    // Parse configurable theta list (default: 0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985)
+    std::vector<float> thetas;
+    {
+        std::stringstream ss(params.gradThetas);
+        std::string tok;
+        while (std::getline(ss, tok, ',')) {
+            if (!tok.empty()) thetas.push_back(std::stof(tok));
+        }
+        if (thetas.empty()) thetas = {0.35f, 0.50f, 0.65f, 0.75f, 0.85f, 0.92f, 0.96f, 0.985f};
+    }
     float bestAdpDelta = 0.0f; // 0.0 = all no-op baseline (strict monotonic non-degradation)
     float bestTheta = -1.0f;
     float bestDelayPre = depth0;

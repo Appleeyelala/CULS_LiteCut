@@ -38,6 +38,14 @@ struct Rw4BParams {
     float foIncTh = 6.0f;   // Stage B: free fanout ceiling B(u) = max(fo_base(u), foIncTh)
     bool noFoGrad = false;  // Stage B ablation: zero out Path 2 fanout-coupled adjoint gradient (g_fo = 0)
     bool deterministic = false; // Phase 0: deterministic host-ordered reductions (bit-exact reproducible)
+    // Phase 3 (P1-C1/C3): explicit CLI parameterization for Stage B constants
+    float gradLamArea = 1.0f;   // Stage B area term weight (distinct from legacy Stage A lamArea=0.05)
+    float gradZ0 = 2.5f;        // Stage B warm-start no-op logit z_{m,0}
+    float gradTauPFinal = 0.45f;// Stage B final softmax temperature tauP
+    float gradStepClip = 0.35f; // Stage B per-step logit update clip
+    float gradTauFo = 0.1f;     // Stage B SoftPlus fanout smoothing tau_fo
+    std::string gradThetas = "0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985";
+    std::string gradOptim = "adam"; // "adam" or "sgd" (global-norm-scaled SGD)
     int verbose = 1;
 };
 

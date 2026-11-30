@@ -47,6 +47,7 @@ struct Rw4BParams {
     std::string gradThetas = "0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985";
     std::string gradOptim = "adam"; // "adam" or "sgd" (global-norm-scaled SGD)
     bool stageAFallback = false;    // Phase 5 (P0-D): add guarded Stage A greedy candidate to discrete line search
+    std::string dumpRoundAigDir = ""; // Diagnostic only (default off): dump round0..roundR .aig after each rebuild
     int verbose = 1;
 };
 

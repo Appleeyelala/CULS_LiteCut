@@ -2117,6 +2117,46 @@ static float querySlackOtherHost(
     return best;
 }
 
+// Read-only diagnostic helper: dump current host AIG snapshot to binary .aig without mutating caller state
+static void dumpHostAigFile(const std::string & path, int nPIs, int nPOs,
+                            const std::vector<int> & f0In, const std::vector<int> & f1In,
+                            const std::vector<int> & outsIn) {
+    std::vector<int> f0 = f0In;
+    std::vector<int> f1 = f1In;
+    std::vector<int> outs = outsIn;
+    reorderDfsPostOrder(nPIs, nPOs, f0, f1, outs);
+    int nObjs = static_cast<int>(f0.size());
+    int nNodes = nObjs - nPIs - 1;
+    FILE * fp = fopen(path.c_str(), "wb");
+    if (!fp) {
+        fprintf(stderr, "rw4b: failed to open dumpRoundAig file %s\n", path.c_str());
+        return;
+    }
+    fprintf(fp, "aig %d %d 0 %d %d\n", nObjs - 1, nPIs, nPOs, nNodes);
+    for (int i = 0; i < nPOs; ++i) {
+        fprintf(fp, "%d\n", invertConstTrueFalse(outs[i]));
+    }
+    std::vector<unsigned char> buf;
+    buf.reserve(static_cast<size_t>(std::max(1, nNodes)) * 4);
+    auto encodeU = [&](unsigned x) {
+        while (x & ~0x7fu) {
+            buf.push_back(static_cast<unsigned char>((x & 0x7fu) | 0x80u));
+            x >>= 7;
+        }
+        buf.push_back(static_cast<unsigned char>(x));
+    };
+    for (int i = nPIs + 1; i < nObjs; ++i) {
+        unsigned lit0 = static_cast<unsigned>(invertConstTrueFalse(f0[i]));
+        unsigned lit1 = static_cast<unsigned>(invertConstTrueFalse(f1[i]));
+        if (lit0 > lit1) std::swap(lit0, lit1);
+        encodeU(2u * static_cast<unsigned>(i) - lit1);
+        encodeU(lit1 - lit0);
+    }
+    if (!buf.empty()) fwrite(buf.data(), 1, buf.size(), fp);
+    fprintf(fp, "c\n");
+    fclose(fp);
+}
+
 // ---------------- Main GPU rw4b entry ----------------
 
 void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
@@ -2154,6 +2194,12 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
     std::vector<int> outs(aigman.pOuts, aigman.pOuts + aigman.nPOs);
     int nPIs = aigman.nPIs;
     int nPOs = aigman.nPOs;
+
+    int dumpedUpTo = -1;
+    if (!params.dumpRoundAigDir.empty()) {
+        dumpHostAigFile(params.dumpRoundAigDir + "/round0.aig", nPIs, nPOs, f0, f1, outs);
+        dumpedUpTo = 0;
+    }
 
     for (int rnd = 0; rnd < params.rounds; ++rnd) {
         int nObjs = static_cast<int>(f0.size());
@@ -3058,6 +3104,10 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
 
             auto t4 = std::chrono::steady_clock::now();
             msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
+            if (!params.dumpRoundAigDir.empty()) {
+                dumpHostAigFile(params.dumpRoundAigDir + "/round" + std::to_string(rnd + 1) + ".aig", nPIs, nPOs, f0, f1, outs);
+                dumpedUpTo = rnd + 1;
+            }
             continue;
         }
 
@@ -3550,6 +3600,16 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
         if (params.verbose >= 1) {
             printf("rw4b round %d: tau=%.2f phi=%.2f applied=%d ands=%zu\n",
                    rnd + 1, tau, phi, chosenCount, f0.size() - nPIs - 1);
+        }
+        if (!params.dumpRoundAigDir.empty()) {
+            dumpHostAigFile(params.dumpRoundAigDir + "/round" + std::to_string(rnd + 1) + ".aig", nPIs, nPOs, f0, f1, outs);
+            dumpedUpTo = rnd + 1;
+        }
+    }
+
+    if (!params.dumpRoundAigDir.empty()) {
+        for (int r = dumpedUpTo + 1; r <= params.rounds; ++r) {
+            dumpHostAigFile(params.dumpRoundAigDir + "/round" + std::to_string(r) + ".aig", nPIs, nPOs, f0, f1, outs);
         }
     }
 

@@ -744,13 +744,13 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         float z = x / tau;
         if (z > 20.0f) return x;
         if (z < -20.0f) return 0.0f;
-        return tau * std::log1pf(std::expf(z));
+        return tau * log1pf(expf(z));
     };
     auto hSigmoidF = [](float x, float tau) -> float {
         float z = x / tau;
         if (z > 20.0f) return 1.0f;
         if (z < -20.0f) return 0.0f;
-        return 1.0f / (1.0f + std::expf(-z));
+        return 1.0f / (1.0f + expf(-z));
     };
 
     // Helper: run forward + loss (and optionally backward + Adam update)
@@ -767,7 +767,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                 for (int k = 1; k < K; ++k) mx = std::max(mx, hLogits[base + k]);
                 float sumE = 0.0f;
                 for (int k = 0; k < K; ++k) {
-                    float e = std::expf((hLogits[base + k] - mx) / tauP);
+                    float e = expf((hLogits[base + k] - mx) / tauP);
                     hProbDet[base + k] = e;
                     sumE += e;
                 }

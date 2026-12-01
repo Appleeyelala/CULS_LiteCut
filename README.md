@@ -5,9 +5,10 @@
 ## 核心文档与最新进展
 
 - **GPU 联合梯度优化设计（Stage A & Stage B）**：[docs/stage_b_gpu.md](docs/stage_b_gpu.md)
-- **P0/P1 修复后全 5 数据集严格配对评测与论文口径分析（N = 890）**：[docs/StageB_全五数据集对比与论文选集分析.md](docs/StageB_全五数据集对比与论文选集分析.md)
-- **P0/P1 修复与重评测执行记录（Phase 0–6）**：[docs/StageB_下轮执行计划_P0P1修复与重评测.md](docs/StageB_下轮执行计划_P0P1修复与重评测.md)
+- **最终论文锁版（`stageb-v2-final-paper`）全 5 数据集 + 24 电路盲测完整报告**：[docs/StageB_全五数据集对比与论文选集分析.md](docs/StageB_全五数据集对比与论文选集分析.md)
+- **P0/P1 修复与收口执行记录（Phase 0–6 & Route A）**：[docs/StageB_下轮执行计划_P0P1修复与重评测.md](docs/StageB_下轮执行计划_P0P1修复与重评测.md)
 - **Phase 3 根因诊断与后续决策方案**：[docs/Phase3决策_Path2根因诊断与下轮方案.md](docs/Phase3决策_Path2根因诊断与下轮方案.md)
+- **代理对齐逐轮诊断分支**：`diag/proxy-vs-real`（含 `docs/StageB_代理对齐诊断报告.md` 与 890 电路逐轮分析图）
 - **历史阶段归档**：
   - AIG 层 level 加权探索：[analysis/level_weighted/](analysis/level_weighted/)
   - 早期 CPU 联合优化证据：[analysis/paper_joint_evidence/README.md](analysis/paper_joint_evidence/README.md)

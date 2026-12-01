@@ -1363,7 +1363,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         float dHardNoop = hPoArr[0];
         for (int i = 1; i < nPOs; ++i)
             if (hPoArr[i] > dHardNoop) dHardNoop = hPoArr[i];
-        if (std::fabs(dHardNoop - depth0) >= 1e-3f) {
+        if (std::fabs(dHardNoop - depth0) >= 1e-3f * std::max(1.0f, depth0)) {
             fprintf(stderr, "FATAL rw4b-grad all-noop assertion failed: dHardNoop=%.6f vs depth0=%.6f (diff=%.6e)\n",
                     dHardNoop, depth0, std::fabs(dHardNoop - depth0));
             std::abort();

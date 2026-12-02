@@ -48,6 +48,8 @@ struct Rw4BParams {
     std::string gradOptim = "adam"; // "adam" or "sgd" (global-norm-scaled SGD)
     bool stageAFallback = false;    // Phase 5 (P0-D): add guarded Stage A greedy candidate to discrete line search
     bool menuGreedy = false;        // P1-3 attribution: fixed Stage B menu + guard, greedy local ADP choice (no gradient)
+    int rebuildTopK = 1;
+    bool gradTrace = false;
     int verbose = 1;
 };
 

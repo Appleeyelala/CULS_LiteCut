@@ -623,12 +623,8 @@ __global__ void k_preset_choice_and_exp_fo(
 // ---------------- Host Orchestrator ----------------
 
 GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & params,
-                                 std::vector<int> & chosenCand,
-                                 std::vector<float> * chosenProb,
                                  const DiscGuardFn & guardFn) {
     GradSolveStats stats;
-    chosenCand.assign(prob.M, 0);
-    if (chosenProb) chosenProb->assign(prob.M, 1.0f);
     if (prob.M <= 0 || prob.nNodes <= 0 || prob.nPOs <= 0) return stats;
 
     auto tLoop0 = std::chrono::steady_clock::now();
@@ -784,7 +780,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     // Helper: run forward + loss (and optionally backward + Adam update)
     auto runStep = [&](float tauP, float gamma, float gammaS, float gammaPo,
                        float t1, float t2, float discLam, bool doBackward, bool doUpdate,
-                       int stepIdx, bool computePoNorm) -> double {
+                       int stepIdx, bool computePoNorm, int traceStep = -1) -> double {
         if (params.deterministic) {
             CHECK_CUDA(cudaMemcpy(hLogits.data(), d_logits, MK * sizeof(float), cudaMemcpyDeviceToHost));
             for (int u = 0; u < nObjs; ++u) hExpFoDet[u] = static_cast<float>(prob.foBase[u]);
@@ -892,6 +888,11 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         double totalLoss = static_cast<double>(t1) * (tns / static_cast<double>(depth0)) +
                            static_cast<double>(t2) * (wns / static_cast<double>(depth0)) +
                            hLoss[2] + hLoss[3] + hLoss[4];
+
+        if (traceStep >= 0) {
+            printf("rw4b-grad trace step=%d loss=%.9g softD=%.9g nearPO=%.9g area=%.9g fanout=%.9g gini=%.9g poNorm=%.0f\n",
+                   traceStep, totalLoss, wns, tns, hLoss[2], hLoss[3], hLoss[4], poNorm);
+        }
 
         if (doBackward) {
             if (params.deterministic) {
@@ -1292,39 +1293,50 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     const int T = std::max(1, params.gradSteps);
     float lastTauP = 1.0f;
     float midTauP = 1.0f - (1.0f - tauPFinal) * (0.30f / 0.55f);
+    float tracePoNorm = 1.0f;
+    auto traceObjective = [&](int step) {
+        const float trainingPoNorm = poNorm;
+        poNorm = tracePoNorm;
+        runStep(1.0f, tau0, 0.7f, tau0, 0.5f * wTotal, 0.5f * wTotal, params.discLam,
+                false, false, 1, step == 0, step);
+        tracePoNorm = poNorm;
+        poNorm = trainingPoNorm;
+    };
     if (!params.menuGreedy) {
-    for (int t = 1; t <= T; ++t) {
-        float frac = (T == 1) ? 0.0f : (static_cast<float>(t - 1) / static_cast<float>(T - 1));
-        float t1, t2, gamma, gammaS, tauP, discLam;
-        if (frac <= 0.40f) {
-            t1 = 0.85f * wTotal;
-            t2 = 0.15f * wTotal;
-            gamma = 1.5f * tau0;
-            gammaS = 1.0f;
-            tauP = 1.0f;
-            discLam = 0.0f;
-        } else if (frac <= 0.72f) {
-            float u = (frac - 0.40f) / 0.32f;
-            t1 = (0.85f - 0.45f * u) * wTotal;
-            t2 = wTotal - t1;
-            gamma = (1.5f - 0.5f * u) * tau0;
-            gammaS = 1.0f - 0.3f * u;
-            tauP = 1.0f - (1.0f - midTauP) * u;
-            discLam = 0.35f * params.discLam * u;
-        } else {
-            float u = (frac - 0.72f) / 0.28f;
-            t1 = (0.40f - 0.15f * u) * wTotal;
-            t2 = wTotal - t1;
-            gamma = (1.0f - 0.5f * u) * tau0;
-            gammaS = 0.7f - 0.3f * u;
-            tauP = midTauP - (midTauP - tauPFinal) * u;
-            discLam = (0.35f + 0.65f * u) * params.discLam;
+        if (params.gradTrace) traceObjective(0);
+        for (int t = 1; t <= T; ++t) {
+            float frac = (T == 1) ? 0.0f : (static_cast<float>(t - 1) / static_cast<float>(T - 1));
+            float t1, t2, gamma, gammaS, tauP, discLam;
+            if (frac <= 0.40f) {
+                t1 = 0.85f * wTotal;
+                t2 = 0.15f * wTotal;
+                gamma = 1.5f * tau0;
+                gammaS = 1.0f;
+                tauP = 1.0f;
+                discLam = 0.0f;
+            } else if (frac <= 0.72f) {
+                float u = (frac - 0.40f) / 0.32f;
+                t1 = (0.85f - 0.45f * u) * wTotal;
+                t2 = wTotal - t1;
+                gamma = (1.5f - 0.5f * u) * tau0;
+                gammaS = 1.0f - 0.3f * u;
+                tauP = 1.0f - (1.0f - midTauP) * u;
+                discLam = 0.35f * params.discLam * u;
+            } else {
+                float u = (frac - 0.72f) / 0.28f;
+                t1 = (0.40f - 0.15f * u) * wTotal;
+                t2 = wTotal - t1;
+                gamma = (1.0f - 0.5f * u) * tau0;
+                gammaS = 0.7f - 0.3f * u;
+                tauP = midTauP - (midTauP - tauPFinal) * u;
+                discLam = (0.35f + 0.65f * u) * params.discLam;
+            }
+            lastTauP = tauP;
+            double loss = runStep(tauP, gamma, gammaS, gamma, t1, t2, discLam, true, true, t, t == 1);
+            if (t == 1) stats.initLoss = loss;
+            if (t == T) stats.finalLoss = loss;
+            if (params.gradTrace && (t == T / 3 || t == 2 * T / 3 || t == T)) traceObjective(t);
         }
-        lastTauP = tauP;
-        double loss = runStep(tauP, gamma, gammaS, gamma, t1, t2, discLam, true, true, t, t == 1);
-        if (t == 1) stats.initLoss = loss;
-        if (t == T) stats.finalLoss = loss;
-    }
     } // !params.menuGreedy
 
     // Final probabilities at final scheduled temperature (consistent for T=1 as well)
@@ -1392,14 +1404,20 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         }
         if (thetas.empty()) thetas = {0.35f, 0.50f, 0.65f, 0.75f, 0.85f, 0.92f, 0.96f, 0.985f};
     }
-    float bestAdpDelta = 0.0f; // 0.0 = all no-op baseline (strict monotonic non-degradation)
-    float bestTheta = -1.0f;
-    float bestDelayPre = depth0;
-    float bestDelay = depth0;
-    int bestDa = 0;
-    int bestRawCnt = 0;
-    int bestRejCnt = 0;
-    std::vector<int> bestChoices(M, 0), tmpChoices(M, 0);
+    std::vector<int> tmpChoices(M, 0);
+    auto keepProposal = [&](float theta, float preGuardDelay, float delay, int deltaAnd, int raw, int rejected) {
+        if (raw == rejected || !std::isfinite(delay) || delay > depth0 + 1e-3f) return;
+        const float score = discreteScore(delay, depth0, deltaAnd, nNodes, wTotal);
+        if (!std::isfinite(score) || score >= -1e-7f) return;
+        for (const auto & proposal : stats.proposals) {
+            if (proposal.choices == tmpChoices) return;
+        }
+        const auto pos = std::find_if(stats.proposals.begin(), stats.proposals.end(),
+                                     [&](const DiscProposal & proposal) { return score < proposal.score - 1e-7f; });
+        if (pos == stats.proposals.end() && static_cast<int>(stats.proposals.size()) >= params.rebuildTopK) return;
+        stats.proposals.insert(pos, {tmpChoices, score, theta, preGuardDelay, delay, raw, rejected});
+        if (static_cast<int>(stats.proposals.size()) > params.rebuildTopK) stats.proposals.pop_back();
+    };
 
     auto evalHardDelayFromChoices = [&](const std::vector<int> & choices, int & outDa) -> float {
         int hDa = 0;
@@ -1473,21 +1491,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             }
         }
 
-        // Strict post-guard delay monotonicity: dHard(post-guard) <= D0 + 1e-3
-        if (dHard > depth0 + 1e-3f) continue;
-
-        float adpDelta = wTotal * ((dHard - depth0) / depth0) +
-                         static_cast<float>(hDa) / static_cast<float>(nNodes);
-        if (adpDelta < bestAdpDelta - 1e-7f) {
-            bestAdpDelta = adpDelta;
-            bestTheta = th;
-            bestDelayPre = dHardPre;
-            bestDelay = dHard;
-            bestDa = hDa;
-            bestRawCnt = rawCnt;
-            bestRejCnt = rejCnt;
-            bestChoices = tmpChoices;
-        }
+        keepProposal(th, dHardPre, dHard, hDa, rawCnt, rejCnt);
     }
 
     // Phase 5 (P0-D) + P1-3 (--menu-greedy): guarded Stage A greedy local ADP choice on Stage B's fixed menu
@@ -1510,42 +1514,12 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                     dHard = evalHardDelayFromChoices(tmpChoices, hDa);
                 }
             }
-            if (dHard <= depth0 + 1e-3f) {
-                float adpDelta = wTotal * ((dHard - depth0) / depth0) +
-                                 static_cast<float>(hDa) / static_cast<float>(nNodes);
-                if (adpDelta < bestAdpDelta - 1e-7f) {
-                    bestAdpDelta = adpDelta;
-                    bestTheta = 0.0f;
-                    bestDelayPre = dHardPre;
-                    bestDelay = dHard;
-                    bestDa = hDa;
-                    bestRawCnt = rawCnt;
-                    bestRejCnt = rejCnt;
-                    bestChoices = tmpChoices;
-                }
-            }
+            keepProposal(0.0f, dHardPre, dHard, hDa, rawCnt, rejCnt);
         }
     }
 
-    chosenCand.swap(bestChoices);
-    if (chosenProb) {
-        chosenProb->resize(M);
-        for (int m = 0; m < M; ++m) (*chosenProb)[m] = hProb[m * kGradMaxK + chosenCand[m]];
-    }
-    int nonZero = 0;
-    for (int c : chosenCand)
-        if (c > 0) nonZero++;
-
     auto tLoop2 = std::chrono::steady_clock::now();
     stats.msDiscSearch = std::chrono::duration<double, std::milli>(tLoop2 - tLoop1).count();
-    stats.bestTheta = bestTheta;
-    stats.bestDiscDelayPre = bestDelayPre;
-    stats.bestDiscDelay = bestDelay;
-    stats.bestDiscDeltaAnd = bestDa;
-    stats.bestDiscAdpDelta = bestAdpDelta;
-    stats.selectedRaw = bestRawCnt;
-    stats.selectedNonZero = nonZero;
-    stats.guardRejected = bestRejCnt;
 
     // Free device buffers
     cudaFree(d_f0); cudaFree(d_f1); cudaFree(d_outs); cudaFree(d_foBase);

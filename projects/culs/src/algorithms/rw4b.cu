@@ -3014,135 +3014,166 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 return rejected;
             };
 
-            std::vector<int> chosenCand;
-            std::vector<float> chosenProb;
-            GradSolveStats gStats = solveJointGradGPU(prob, params, chosenCand, &chosenProb, guardCb);
-
-            int guardedApplied = 0;
-            std::vector<uint8_t> finalDelStrict(nObjs, 0);
-            std::vector<const GradCandHost *> chosenOp(nObjs, nullptr);
-            for (int m = 0; m < M; ++m) {
-                int ck = chosenCand[m];
-                if (ck <= 0) continue;
-                const auto & reg = candRegions[finalActiveIdx[m]];
-                const auto & gc = reg.cands[ck - 1];
-                chosenOp[reg.root] = &gc;
-                for (int u : gc.remStrict) finalDelStrict[u] = 1;
-                guardedApplied++;
-            }
-
-            if (guardedApplied == 0) {
-                if (params.verbose >= 1) {
-                    printf("rw4b-grad round %d: M=%d applied=0(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=0 grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
-                           rnd + 1, M, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
-                           gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth, depth,
-                           gStats.msGradLoop, gStats.msDiscSearch, gStats.guardRejected, gStats.bestDiscDelayPre);
+            GradSolveStats gStats = solveJointGradGPU(prob, params, guardCb);
+            struct RebuiltProposal {
+                std::vector<int> f0, f1, outs;
+                int applied = 0;
+            };
+            auto rebuildProposal = [&](const DiscProposal & proposal) {
+                RebuiltProposal graph;
+                std::vector<uint8_t> finalDelStrict(nObjs, 0);
+                std::vector<const GradCandHost *> chosenOp(nObjs, nullptr);
+                for (int m = 0; m < M; ++m) {
+                    int ck = proposal.choices[m];
+                    if (ck <= 0) continue;
+                    const auto & reg = candRegions[finalActiveIdx[m]];
+                    const auto & gc = reg.cands[ck - 1];
+                    chosenOp[reg.root] = &gc;
+                    for (int u : gc.remStrict) finalDelStrict[u] = 1;
+                    graph.applied++;
                 }
-                auto t4 = std::chrono::steady_clock::now();
-                msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
-                break;
-            }
 
-            StrashRebuild builder(nPIs, nNodes, 0);
-            std::vector<int> litMap(nObjs, 0);
-            for (int i = 0; i <= nPIs; ++i) litMap[i] = i << 1;
+                StrashRebuild builder(nPIs, nNodes, 0);
+                std::vector<int> litMap(nObjs, 0);
+                for (int i = 0; i <= nPIs; ++i) litMap[i] = i << 1;
 
-            for (int id = nPIs + 1; id < nObjs; ++id) {
-                if (finalDelStrict[id]) continue;
-                const GradCandHost * op = chosenOp[id];
-                if (!op) {
-                    int nl0 = litMap[f0[id] >> 1] ^ (f0[id] & 1);
-                    int nl1 = litMap[f1[id] >> 1] ^ (f1[id] & 1);
-                    litMap[id] = builder.andLit(nl0, nl1, false);
-                } else {
-                    int localLit[54];
-                    for (int j = 0; j < 4; ++j) {
-                        int base = op->leaves[j] > 0 ? litMap[op->leaves[j]] : 0;
-                        localLit[j] = base ^ (((op->uPhase >> j) & 1) ? 1 : 0);
-                    }
-                    uint64_t um = 1ULL << op->rt;
-                    for (int j = op->rt; j >= 4; --j) {
-                        if ((um >> j) & 1ULL) {
-                            if (op->match[j] != -1) continue;
-                            um |= (1ULL << hLib.fanin0[op->cls][j - 4]);
-                            um |= (1ULL << hLib.fanin1[op->cls][j - 4]);
+                for (int id = nPIs + 1; id < nObjs; ++id) {
+                    if (finalDelStrict[id]) continue;
+                    const GradCandHost * op = chosenOp[id];
+                    if (!op) {
+                        int nl0 = litMap[f0[id] >> 1] ^ (f0[id] & 1);
+                        int nl1 = litMap[f1[id] >> 1] ^ (f1[id] & 1);
+                        litMap[id] = builder.andLit(nl0, nl1, false);
+                    } else {
+                        int localLit[54];
+                        for (int j = 0; j < 4; ++j) {
+                            int base = op->leaves[j] > 0 ? litMap[op->leaves[j]] : 0;
+                            localLit[j] = base ^ (((op->uPhase >> j) & 1) ? 1 : 0);
                         }
-                    }
-                    for (int j = 4; j <= op->rt; ++j) {
-                        if (!((um >> j) & 1ULL)) continue;
-                        if (op->match[j] != -1) {
-                            localLit[j] = litMap[op->match[j]];
-                            continue;
+                        uint64_t um = 1ULL << op->rt;
+                        for (int j = op->rt; j >= 4; --j) {
+                            if ((um >> j) & 1ULL) {
+                                if (op->match[j] != -1) continue;
+                                um |= (1ULL << hLib.fanin0[op->cls][j - 4]);
+                                um |= (1ULL << hLib.fanin1[op->cls][j - 4]);
+                            }
                         }
-                        int i0 = hLib.fanin0[op->cls][j - 4], i1 = hLib.fanin1[op->cls][j - 4];
-                        int nl0 = localLit[i0] ^ (hLib.isC0[op->cls][j - 4] ? 1 : 0);
-                        int nl1 = localLit[i1] ^ (hLib.isC1[op->cls][j - 4] ? 1 : 0);
-                        localLit[j] = builder.andLit(nl0, nl1, false);
+                        for (int j = 4; j <= op->rt; ++j) {
+                            if (!((um >> j) & 1ULL)) continue;
+                            if (op->match[j] != -1) {
+                                localLit[j] = litMap[op->match[j]];
+                                continue;
+                            }
+                            int i0 = hLib.fanin0[op->cls][j - 4], i1 = hLib.fanin1[op->cls][j - 4];
+                            int nl0 = localLit[i0] ^ (hLib.isC0[op->cls][j - 4] ? 1 : 0);
+                            int nl1 = localLit[i1] ^ (hLib.isC1[op->cls][j - 4] ? 1 : 0);
+                            localLit[j] = builder.andLit(nl0, nl1, false);
+                        }
+                        litMap[id] = localLit[op->rt] ^ op->flip;
                     }
-                    litMap[id] = localLit[op->rt] ^ op->flip;
                 }
-            }
 
-            std::vector<int> newOuts(nPOs);
-            for (int i = 0; i < nPOs; ++i) newOuts[i] = litMap[outs[i] >> 1] ^ (outs[i] & 1);
+                auto & newOuts = graph.outs;
+                newOuts.resize(nPOs);
+                for (int i = 0; i < nPOs; ++i) newOuts[i] = litMap[outs[i] >> 1] ^ (outs[i] & 1);
 
-            int bObjs = static_cast<int>(builder.f0.size());
-            std::vector<uint8_t> keep(bObjs, 0);
-            std::vector<int> stk;
-            stk.reserve(bObjs);
-            for (int l : newOuts) {
-                int n = l >> 1;
-                if (n > nPIs && !keep[n]) { keep[n] = 1; stk.push_back(n); }
-            }
-            while (!stk.empty()) {
-                int u = stk.back(); stk.pop_back();
-                for (int s : {builder.f0[u] >> 1, builder.f1[u] >> 1}) {
-                    if (s > nPIs && !keep[s]) { keep[s] = 1; stk.push_back(s); }
+                int bObjs = static_cast<int>(builder.f0.size());
+                std::vector<uint8_t> keep(bObjs, 0);
+                std::vector<int> stk;
+                stk.reserve(bObjs);
+                for (int l : newOuts) {
+                    int n = l >> 1;
+                    if (n > nPIs && !keep[n]) { keep[n] = 1; stk.push_back(n); }
                 }
-            }
-            std::vector<int> remap(bObjs, 0);
-            for (int i = 0; i <= nPIs; ++i) remap[i] = i;
-            std::vector<int> nextF0(nPIs + 1, 0), nextF1(nPIs + 1, 0);
-            for (int i = nPIs + 1; i < bObjs; ++i) {
-                if (!keep[i]) continue;
-                int nid = static_cast<int>(nextF0.size());
-                remap[i] = nid;
-                int l0 = (remap[builder.f0[i] >> 1] << 1) | (builder.f0[i] & 1);
-                int l1 = (remap[builder.f1[i] >> 1] << 1) | (builder.f1[i] & 1);
-                if (l0 > l1) std::swap(l0, l1);
-                nextF0.push_back(l0);
-                nextF1.push_back(l1);
-            }
-            for (int i = 0; i < nPOs; ++i) newOuts[i] = (remap[newOuts[i] >> 1] << 1) | (newOuts[i] & 1);
-
-            // P0-2 fix: verify hard proxy delay on the ACTUAL rebuilt & compacted AIG before committing
-            float rebuiltD = computeHostHardDelay(nPIs, nPOs, nextF0, nextF1, newOuts, params);
-            float rebuildTol = 1e-3f * std::max(1.0f, depth);
-            int realDa = static_cast<int>(nextF0.size()) - nObjs;
-            if (rebuiltD > depth + rebuildTol) {
-                if (params.verbose >= 1) {
-                    printf("rw4b-grad round %d: REBUILD_REVERT M=%d applied=0(cand=%d,raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
-                           rnd + 1, M, guardedApplied, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
-                           gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth, rebuiltD, realDa,
-                           gStats.msGradLoop, gStats.msDiscSearch, gStats.guardRejected, gStats.bestDiscDelayPre);
+                while (!stk.empty()) {
+                    int u = stk.back(); stk.pop_back();
+                    for (int s : {builder.f0[u] >> 1, builder.f1[u] >> 1}) {
+                        if (s > nPIs && !keep[s]) { keep[s] = 1; stk.push_back(s); }
+                    }
                 }
-                auto t4 = std::chrono::steady_clock::now();
-                msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
-                break;
+                std::vector<int> remap(bObjs, 0);
+                for (int i = 0; i <= nPIs; ++i) remap[i] = i;
+                auto & nextF0 = graph.f0;
+                auto & nextF1 = graph.f1;
+                nextF0.resize(nPIs + 1, 0);
+                nextF1.resize(nPIs + 1, 0);
+                for (int i = nPIs + 1; i < bObjs; ++i) {
+                    if (!keep[i]) continue;
+                    int nid = static_cast<int>(nextF0.size());
+                    remap[i] = nid;
+                    int l0 = (remap[builder.f0[i] >> 1] << 1) | (builder.f0[i] & 1);
+                    int l1 = (remap[builder.f1[i] >> 1] << 1) | (builder.f1[i] & 1);
+                    if (l0 > l1) std::swap(l0, l1);
+                    nextF0.push_back(l0);
+                    nextF1.push_back(l1);
+                }
+                for (int i = 0; i < nPOs; ++i) newOuts[i] = (remap[newOuts[i] >> 1] << 1) | (newOuts[i] & 1);
+
+                return graph;
+            };
+
+            const bool rerank = params.rebuildTopK > 1;
+            const float rebuildBaseline = rerank && !gStats.proposals.empty()
+                ? computeHostHardDelay(nPIs, nPOs, f0, f1, outs, params)
+                : depth;
+            const float rebuildTol = 1e-3f * std::max(1.0f, rebuildBaseline);
+            const DiscProposal * bestProposal = nullptr;
+            RebuiltProposal bestGraph;
+            float bestRebuiltDelay = depth;
+            float bestScore = 0.0f;
+            int bestRank = 0;
+            int firstApplied = 0, firstDeltaAnd = 0;
+            float firstRebuiltDelay = depth;
+            for (size_t k = 0; k < gStats.proposals.size(); ++k) {
+                const DiscProposal & proposal = gStats.proposals[k];
+                RebuiltProposal graph = rebuildProposal(proposal);
+                const float rebuiltDelay = computeHostHardDelay(nPIs, nPOs, graph.f0, graph.f1, graph.outs, params);
+                const int deltaAnd = static_cast<int>(graph.f0.size()) - nObjs;
+                if (k == 0) {
+                    firstApplied = graph.applied;
+                    firstDeltaAnd = deltaAnd;
+                    firstRebuiltDelay = rebuiltDelay;
+                }
+                const float actualScore = discreteScore(rebuiltDelay, std::max(1.0f, rebuildBaseline),
+                                                        deltaAnd, nNodes, params.adpW);
+                const bool feasible = std::isfinite(rebuildBaseline) && std::isfinite(actualScore)
+                                      && rebuiltDelay <= rebuildBaseline + rebuildTol;
+                if (params.gradTrace || (rerank && params.verbose >= 1)) {
+                    printf("rw4b-grad rebuild round=%d rank=%zu theta=%.3f edits=%d virtualD=%.9g baseD=%.9g rebuiltD=%.9g dAND=%d score=%.9g feasible=%d\n",
+                           rnd + 1, k + 1, proposal.theta, graph.applied, proposal.delay, rebuildBaseline,
+                           rebuiltDelay, deltaAnd, actualScore, static_cast<int>(feasible));
+                }
+                if (!feasible || (rerank && actualScore >= bestScore - 1e-7f)) continue;
+                bestProposal = &proposal;
+                bestGraph = std::move(graph);
+                bestRebuiltDelay = rebuiltDelay;
+                bestScore = actualScore;
+                bestRank = static_cast<int>(k) + 1;
             }
 
-            totalApplied += guardedApplied;
-            f0.swap(nextF0); f1.swap(nextF1); outs.swap(newOuts);
-
-            if (params.verbose >= 1) {
-                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
-                       rnd + 1, M, guardedApplied, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
-                       gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth, rebuiltD, realDa,
-                       gStats.msGradLoop, gStats.msDiscSearch, gStats.guardRejected, gStats.bestDiscDelayPre);
+            if (!bestProposal && !gStats.proposals.empty() && params.verbose >= 1) {
+                const auto & first = gStats.proposals.front();
+                printf("rw4b-grad round %d: REBUILD_REVERT M=%d applied=0(cand=%d,raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=0 proposals=%zu\n",
+                       rnd + 1, M, firstApplied, first.raw, first.theta, gStats.avgMaxProb,
+                       gStats.initLoss, gStats.finalLoss, first.delay, depth, firstRebuiltDelay, firstDeltaAnd,
+                       gStats.msGradLoop, gStats.msDiscSearch, first.rejected, first.preGuardDelay, gStats.proposals.size());
+            } else if (params.verbose >= 1) {
+                const DiscProposal noOp = {{}, 0.0f, -1.0f, depth, depth, 0, 0};
+                const DiscProposal & report = bestProposal ? *bestProposal : noOp;
+                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=%d proposals=%zu\n",
+                       rnd + 1, M, bestGraph.applied, report.raw, report.theta, gStats.avgMaxProb,
+                       gStats.initLoss, gStats.finalLoss, report.delay, depth, bestRebuiltDelay,
+                       bestProposal ? static_cast<int>(bestGraph.f0.size()) - nObjs : 0,
+                       gStats.msGradLoop, gStats.msDiscSearch, report.rejected, report.preGuardDelay,
+                       bestRank, gStats.proposals.size());
             }
-
             auto t4 = std::chrono::steady_clock::now();
             msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
+            if (!bestProposal) break;
+            totalApplied += bestGraph.applied;
+            f0.swap(bestGraph.f0);
+            f1.swap(bestGraph.f1);
+            outs.swap(bestGraph.outs);
             continue;
         }
 

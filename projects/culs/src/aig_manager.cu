@@ -681,7 +681,8 @@ void AIGMan::rw4b(int rounds, float fanoutAlpha, float piFanoutAlpha,
                   float foIncLam, float foIncTh, bool noFoGrad, bool deterministic,
                   float gradLamArea, float gradZ0, float gradTauPFinal,
                   float gradStepClip, float gradTauFo,
-                  const std::string & gradThetas, const std::string & gradOptim, bool stageAFallback, bool menuGreedy) {
+                  const std::string & gradThetas, const std::string & gradOptim, bool stageAFallback, bool menuGreedy,
+                  int rebuildTopK, bool gradTrace) {
     if (!aigCreated) {
         printf("rw4b: AIG is null!\n");
         return;
@@ -718,6 +719,8 @@ void AIGMan::rw4b(int rounds, float fanoutAlpha, float piFanoutAlpha,
     p.gradOptim = gradOptim;
     p.stageAFallback = stageAFallback;
     p.menuGreedy = menuGreedy;
+    p.rebuildTopK = rebuildTopK;
+    p.gradTrace = gradTrace;
     if (noBudget) {
         p.fanoutBudget = false;
     }

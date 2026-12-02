@@ -132,6 +132,8 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     std::string gradOptim = "adam";
     bool stageAFallback = false;
     bool menuGreedy = false;
+    int rebuildTopK = 1;
+    bool gradTrace = false;
 
     CLI::App parser("Perform GPU fanout-aware global sensitivity 4B rewrite");
     parser.add_option("-r", rounds, descWithDefault("number of rounds", rounds));
@@ -162,6 +164,9 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_option("--optim", gradOptim, "Stage B: optimizer (adam or sgd) [default = adam]");
     parser.add_flag("--stage-a-fallback", stageAFallback, descWithDefault("Stage B: include guarded Stage A greedy candidate in discrete line search", stageAFallback));
     parser.add_flag("--menu-greedy", menuGreedy, descWithDefault("Stage B attribution: fixed Stage B menu + guard, greedy local ADP choice (no gradient)", menuGreedy));
+    parser.add_option("--rebuild-top-k", rebuildTopK, "Stage B: distinct discrete proposals to rebuild and rerank (1 keeps the original policy)")
+        ->check(CLI::Range(1, 9));
+    parser.add_flag("--grad-trace", gradTrace, "Stage B: report fixed-objective metrics during gradient optimization");
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));
     parser.add_flag("-m", structMacro, descWithDefault("v3-gated GPU struct macro {orig,bal,rfz,bal_rfz}", structMacro));
     parser.add_flag("--no-budget", noBudget, descWithDefault("disable slack_other hard fanout budget guard", noBudget));
@@ -185,7 +190,8 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     int macroMode = structMacro ? 2 : (condBalance ? 1 : 0);
     aigman.rw4b(rounds, fanoutAlpha, piFanoutAlpha, slewBeta, lamArea, macroMode, noBudget, legacyV1, foCap,
                 !noAdp, adpW, slackKappa, jointGrad, gradSteps, gradCheck, tnsRho, discLam, gradLr, foIncLam, foIncTh,
-                noFoGrad, deterministic, gradLamArea, gradZ0, gradTauPFinal, gradStepClip, gradTauFo, gradThetas, gradOptim, stageAFallback, menuGreedy);
+                noFoGrad, deterministic, gradLamArea, gradZ0, gradTauPFinal, gradStepClip, gradTauFo, gradThetas, gradOptim, stageAFallback, menuGreedy,
+                rebuildTopK, gradTrace);
     return 0;
 }
 

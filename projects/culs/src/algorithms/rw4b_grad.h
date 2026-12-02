@@ -57,6 +57,21 @@ struct GradProblem {
     std::vector<int> foDeltaVal;    // [NNZ]
 };
 
+struct DiscProposal {
+    std::vector<int> choices;
+    float score;
+    float theta;
+    float preGuardDelay;
+    float delay;
+    int raw;
+    int rejected;
+};
+
+inline float discreteScore(float delay, float baseline, int deltaAnd, int nNodes, float delayWeight) {
+    return delayWeight * ((delay - baseline) / baseline) +
+           static_cast<float>(deltaAnd) / static_cast<float>(nNodes);
+}
+
 struct GradSolveStats {
     bool gradCheckPassed = true;
     double gradCheckMaxRelErr = 0.0;
@@ -65,14 +80,7 @@ struct GradSolveStats {
     double initLoss = 0.0;
     double finalLoss = 0.0;
     float avgMaxProb = 0.0f;
-    float bestTheta = -1.0f;
-    float bestDiscDelayPre = 0.0f;
-    float bestDiscDelay = 0.0f;
-    int bestDiscDeltaAnd = 0;
-    float bestDiscAdpDelta = 0.0f;
-    int selectedRaw = 0;
-    int selectedNonZero = 0;
-    int guardRejected = 0;
+    std::vector<DiscProposal> proposals;
     double msGradLoop = 0.0;
     double msDiscSearch = 0.0;
 };
@@ -80,8 +88,6 @@ struct GradSolveStats {
 using DiscGuardFn = std::function<int(std::vector<int> & choices, const std::vector<float> & hProb)>;
 
 GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & params,
-                                 std::vector<int> & chosenCand,
-                                 std::vector<float> * chosenProb = nullptr,
                                  const DiscGuardFn & guardFn = nullptr);
 
 } // namespace rw4b

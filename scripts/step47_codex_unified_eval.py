@@ -60,10 +60,10 @@ DEFAULT_ABC_CACHE = Path(
 RESYN2_EXPANDED = "balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance"
 
 STAGE_A_FLAGS = "-r 3 --adp-w 2.0 --kappa 2.0 --fo-cap 0 -v 1"
-STAGE_B_MENU_GREEDY_FLAGS = "-r 3 --joint-grad --menu-greedy --deterministic -v 1"
-STAGE_B_NO_FO_FLAGS = "-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 --no-fo-grad --deterministic -v 1"
-STAGE_B_NO_GINI_FLAGS = "-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.0 --fo-inc-lam 0.0 --deterministic -v 1"
-STAGE_B_FULL_FLAGS = "-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 --deterministic -v 1"
+STAGE_B_MENU_GREEDY_FLAGS = "-r 3 --joint-grad --menu-greedy -v 1"
+STAGE_B_NO_FO_FLAGS = "-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 --no-fo-grad -v 1"
+STAGE_B_NO_GINI_FLAGS = "-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.0 --fo-inc-lam 0.0 -v 1"
+STAGE_B_FULL_FLAGS = "-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 -v 1"
 
 TIME_RE = re.compile(r"elapse:\s*([0-9.]+)\s*seconds,\s*total:\s*([0-9.]+)\s*seconds")
 
@@ -527,3 +527,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

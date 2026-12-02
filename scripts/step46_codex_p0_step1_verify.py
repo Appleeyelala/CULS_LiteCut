@@ -32,7 +32,7 @@ ROUND_RE = re.compile(
     r".*?discD=([0-9.]+)\(D0=([0-9.]+)\) rebuiltD=([0-9.]+) dAND=([0-9-]+)"
 )
 CHECK_RE = re.compile(
-    r"rw4b-grad CHECK: M=(\d+) tested=(\d+) max_rel_err=([0-9.eE+-]+) max_abs_err=([0-9.eE+-]+) \(([^)]+)\) \[([^\]]+)\]"
+    r"rw4b-grad CHECK \[([^\]]+)\]: M=(\d+) tested=(\d+) global_l2_rel_err=([0-9.eE+-]+) max_abs_err=([0-9.eE+-]+).*?\[([^\]]+)\]"
 )
 
 
@@ -230,7 +230,7 @@ def main() -> int:
         cdir.mkdir(parents=True, exist_ok=True)
         # Grad-check
         rc_g, log_g, _ = run_gpuls(gpuls, in_p, cdir / "gc.aig", "-r 1 --joint-grad --grad-check --fo-inc-lam 0.5 --deterministic -v 1")
-        checks = [{"max_rel_err": float(m.group(3)), "status": m.group(5), "tag": m.group(6)} for m in CHECK_RE.finditer(log_g)]
+        checks = [{"tag": m.group(1), "max_rel_err": float(m.group(4)), "status": m.group(6)} for m in CHECK_RE.finditer(log_g)]
         gc_ok = (rc_g == 0) and len(checks) >= 2 and all(c["status"] == "PASS" and c["max_rel_err"] < 1e-4 for c in checks)
 
         # Deterministic double-run byte-identity

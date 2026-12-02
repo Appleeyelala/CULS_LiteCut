@@ -73,8 +73,8 @@ struct TableNode4B {
 
 __device__ inline float loadF(int fo) { return fo > 1 ? static_cast<float>(fo - 1) : 0.0f; }
 __device__ inline int loadI(int fo) { return fo > 1 ? (fo - 1) : 0; }
-__device__ inline int hqI(int x, int pivot) {
-    int h = x - pivot;
+__device__ inline int64_t hqI(int x, int pivot) {
+    int64_t h = static_cast<int64_t>(x) - static_cast<int64_t>(pivot);
     return h > 0 ? h * h : 0;
 }
 
@@ -1785,7 +1785,8 @@ static uint16_t computeConeTruth(int root, const int leaves[4], int nPIs,
                                  bool & ok) {
     static const uint16_t kPats[4] = {0xAAAA, 0xCCCC, 0xF0F0, 0xFF00};
     std::unordered_map<int, uint16_t> vals;
-    vals[0] = 0;
+    // P0-1 fix: CULS internal constant convention is lit 0 = CONST_TRUE (0xFFFF), lit 1 = CONST_FALSE (0x0000)
+    vals[0] = 0xFFFF;
     for (int i = 0; i < 4; ++i)
         if (leaves[i] > 0) vals[leaves[i]] = kPats[i];
     std::vector<int> st = {root};
@@ -1901,11 +1902,12 @@ struct StrashRebuild {
     }
 
     int andLit(int l0, int l1, bool allowDup = false) {
-        if (l0 == 0 || l1 == 0) return 0;
-        if (l0 == 1) return l1;
-        if (l1 == 1) return l0;
+        // P0-1 fix: CULS internal constant convention is lit 0 = CONST_TRUE, lit 1 = CONST_FALSE
+        if (l0 == 1 || l1 == 1) return 1;
+        if (l0 == 0) return l1;
+        if (l1 == 0) return l0;
         if (l0 == l1) return l0;
-        if (l0 == (l1 ^ 1)) return 0;
+        if (l0 == (l1 ^ 1)) return 1;
         if (l0 > l1) std::swap(l0, l1);
         uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(l0)) << 32) |
                        static_cast<uint32_t>(l1);
@@ -2115,6 +2117,67 @@ static float querySlackOtherHost(
         if (sl < best) best = sl;
     }
     return best;
+}
+
+// P0-2: Exact host-side hard proxy delay on a topologically-ordered host AIG (matches GPU forwardTimingKernel)
+static float computeHostHardDelay(int nPIs, int nPOs,
+                                  const std::vector<int> & f0, const std::vector<int> & f1,
+                                  const std::vector<int> & outs, const Rw4BParams & params) {
+    int nObjs = static_cast<int>(f0.size());
+    std::vector<int> fo(nObjs, 0), negFo(nObjs, 0);
+    for (int id = nPIs + 1; id < nObjs; ++id) {
+        int l0 = f0[id], l1 = f1[id];
+        fo[l0 >> 1]++; if (l0 & 1) negFo[l0 >> 1]++;
+        fo[l1 >> 1]++; if (l1 & 1) negFo[l1 >> 1]++;
+    }
+    for (int i = 0; i < nPOs; ++i) {
+        int l = outs[i];
+        fo[l >> 1]++; if (l & 1) negFo[l >> 1]++;
+    }
+    auto loadH = [](int c) -> float { return c > 1 ? static_cast<float>(c - 1) : 0.0f; };
+    std::vector<float> arr(nObjs, 0.0f), outSlew(nObjs, 0.0f);
+    std::vector<float> negExtra(nPIs + 1, 0.0f), negSlew(nPIs + 1, 0.0f);
+    for (int id = 1; id <= nPIs; ++id) {
+        if (params.piPhaseAware) {
+            float ln = loadH(negFo[id]);
+            negExtra[id] = params.piFanoutAlpha * ln;
+            negSlew[id] = ln;
+        } else {
+            arr[id] = params.piFanoutAlpha * loadH(fo[id]);
+        }
+    }
+    auto eArr = [&](int lit) -> float {
+        int n = lit >> 1;
+        float a = arr[n];
+        if (params.piPhaseAware && (lit & 1) && n <= nPIs) a += negExtra[n];
+        return a;
+    };
+    auto eSlew = [&](int lit) -> float {
+        int n = lit >> 1;
+        if (params.piPhaseAware && (lit & 1) && n <= nPIs) return negSlew[n];
+        return outSlew[n];
+    };
+    for (int id = nPIs + 1; id < nObjs; ++id) {
+        int l0 = f0[id], l1 = f1[id];
+        float ld = loadH(fo[id]);
+        float d;
+        if (params.slewBeta > 0.0f) {
+            float s0 = eSlew(l0), s1 = eSlew(l1);
+            float sIn = s0 >= s1 ? s0 : s1;
+            d = 1.0f + params.fanoutAlpha * ld * (1.0f + params.slewBeta * sIn);
+        } else {
+            d = 1.0f + params.fanoutAlpha * ld;
+        }
+        outSlew[id] = ld;
+        float a0 = eArr(l0), a1 = eArr(l1);
+        arr[id] = d + (a0 >= a1 ? a0 : a1);
+    }
+    float maxPo = 0.0f;
+    for (int i = 0; i < nPOs; ++i) {
+        float a = eArr(outs[i]);
+        if (i == 0 || a > maxPo) maxPo = a;
+    }
+    return maxPo;
 }
 
 // ---------------- Main GPU rw4b entry ----------------
@@ -2968,20 +3031,17 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 guardedApplied++;
             }
 
-            if (params.verbose >= 1) {
-                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
-                       rnd + 1, M, guardedApplied, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
-                       gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth,
-                       gStats.bestDiscDeltaAnd, gStats.msGradLoop, gStats.msDiscSearch,
-                       gStats.guardRejected, gStats.bestDiscDelayPre);
-            }
-
             if (guardedApplied == 0) {
+                if (params.verbose >= 1) {
+                    printf("rw4b-grad round %d: M=%d applied=0(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=0 grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
+                           rnd + 1, M, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
+                           gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth, depth,
+                           gStats.msGradLoop, gStats.msDiscSearch, gStats.guardRejected, gStats.bestDiscDelayPre);
+                }
                 auto t4 = std::chrono::steady_clock::now();
                 msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
                 break;
             }
-            totalApplied += guardedApplied;
 
             StrashRebuild builder(nPIs, nNodes, 0);
             std::vector<int> litMap(nObjs, 0);
@@ -3054,7 +3114,32 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 nextF1.push_back(l1);
             }
             for (int i = 0; i < nPOs; ++i) newOuts[i] = (remap[newOuts[i] >> 1] << 1) | (newOuts[i] & 1);
+
+            // P0-2 fix: verify hard proxy delay on the ACTUAL rebuilt & compacted AIG before committing
+            float rebuiltD = computeHostHardDelay(nPIs, nPOs, nextF0, nextF1, newOuts, params);
+            float rebuildTol = 1e-3f * std::max(1.0f, depth);
+            int realDa = static_cast<int>(nextF0.size()) - nObjs;
+            if (rebuiltD > depth + rebuildTol) {
+                if (params.verbose >= 1) {
+                    printf("rw4b-grad round %d: REBUILD_REVERT M=%d applied=0(cand=%d,raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
+                           rnd + 1, M, guardedApplied, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
+                           gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth, rebuiltD, realDa,
+                           gStats.msGradLoop, gStats.msDiscSearch, gStats.guardRejected, gStats.bestDiscDelayPre);
+                }
+                auto t4 = std::chrono::steady_clock::now();
+                msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
+                break;
+            }
+
+            totalApplied += guardedApplied;
             f0.swap(nextF0); f1.swap(nextF1); outs.swap(newOuts);
+
+            if (params.verbose >= 1) {
+                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f\n",
+                       rnd + 1, M, guardedApplied, gStats.selectedRaw, gStats.bestTheta, gStats.avgMaxProb,
+                       gStats.initLoss, gStats.finalLoss, gStats.bestDiscDelay, depth, rebuiltD, realDa,
+                       gStats.msGradLoop, gStats.msDiscSearch, gStats.guardRejected, gStats.bestDiscDelayPre);
+            }
 
             auto t4 = std::chrono::steady_clock::now();
             msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();

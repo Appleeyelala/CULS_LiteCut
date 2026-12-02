@@ -1292,6 +1292,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     const int T = std::max(1, params.gradSteps);
     float lastTauP = 1.0f;
     float midTauP = 1.0f - (1.0f - tauPFinal) * (0.30f / 0.55f);
+    if (!params.menuGreedy) {
     for (int t = 1; t <= T; ++t) {
         float frac = (T == 1) ? 0.0f : (static_cast<float>(t - 1) / static_cast<float>(T - 1));
         float t1, t2, gamma, gammaS, tauP, discLam;
@@ -1324,6 +1325,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         if (t == 1) stats.initLoss = loss;
         if (t == T) stats.finalLoss = loss;
     }
+    } // !params.menuGreedy
 
     // Final probabilities at final scheduled temperature (consistent for T=1 as well)
     k_init_exp_fo<<<(nObjs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(nObjs, d_foBase, d_expFo);
@@ -1375,11 +1377,18 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     // reflect the exact subset that will be committed.
     // Parse configurable theta list (default: 0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985)
     std::vector<float> thetas;
-    {
+    if (!params.menuGreedy) {
         std::stringstream ss(params.gradThetas);
         std::string tok;
         while (std::getline(ss, tok, ',')) {
-            if (!tok.empty()) thetas.push_back(std::stof(tok));
+            if (!tok.empty()) {
+                try {
+                    float v = std::stof(tok);
+                    if (std::isfinite(v)) thetas.push_back(v);
+                } catch (...) {
+                    fprintf(stderr, "rw4b-grad: ignoring invalid theta token '%s'\n", tok.c_str());
+                }
+            }
         }
         if (thetas.empty()) thetas = {0.35f, 0.50f, 0.65f, 0.75f, 0.85f, 0.92f, 0.96f, 0.985f};
     }
@@ -1481,9 +1490,8 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         }
     }
 
-    // Phase 5 (P0-D): Optional 9th discrete portfolio candidate (theta = 0.0, Stage A greedy ADP prior)
-    // Passes through the exact same unified live fanout guard (ordered by Stage A weight) + hard forward + monotonicity gate.
-    if (params.stageAFallback) {
+    // Phase 5 (P0-D) + P1-3 (--menu-greedy): guarded Stage A greedy local ADP choice on Stage B's fixed menu
+    if (params.stageAFallback || params.menuGreedy) {
         int rawCnt = 0;
         for (int m = 0; m < M; ++m) {
             tmpChoices[m] = prob.candWarmBestK[m];

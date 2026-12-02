@@ -1,6 +1,10 @@
-# Stage B（最终论文锁版 `stageb-v2-final-paper`）全 5 数据集与 24 电路盲测完整评测报告
+# Stage B（历史五套件归档 `stageb-v2-final-paper`）评测记录
 
-> **最终锁版代码**：分支 `work/4b-review-opt`，Tag `stageb-v2-final-paper`（基于 `stageb-v2-p0p1-fixed` 仅增 `hyp` 极深电路全 no-op 断言的 `fp32` 相对容差修复 `1e-3 * max(1, depth0)`，零算法行为改动）。
+> [!IMPORTANT]
+> **口径更新说明（Codex 审计修复后）**：本文为 `stageb-v2-final-paper`（Jobs `66482 / 66553 / 66555`）的历史五套件归档记录。在 Codex 端到端审计后，我们已修复了 P0-1（`StrashRebuild` / `computeConeTruth` 常量极性）、P0-2（重建后真图硬代理单调守卫）、P0-3（对称 `opt_s` 纯优化与 `e2e_s` 端到端双计时，撤回此前不对称的 `26×/38×` 端到端加速比表述）与 P0-4（全方法 100% 映射后 `post_map.aig` 的 `cec -n`）。
+> **论文投稿请一律以单一脚本自动生成的最新终表 [StageB_统一口径论文终表_非forgeEDA.md](StageB_统一口径论文终表_非forgeEDA.md)（`stageb-v3-codex-verified`，Job `66750`）为准！**
+
+> **历史锁版代码**：分支 `work/4b-review-opt`，Tag `stageb-v2-final-paper`（历史归档，非最新主表）。
 >
 > **全部主实验数据来源（全部在 `/data/wushangge/CULS_LiteCut/runs/` 下 Slurm 实测落盘）**：
 > - **Phase 4 全 5 套件主评测（Job `66482`）**：`/data/wushangge/CULS_LiteCut/runs/20261130T074357Z-step42-phase4-full898-2057ef2f/output/results.jsonl`（全 5 套件 898 电路，单卡 NVIDIA RTX 4090 + 32 核 CPU）。
@@ -105,7 +109,7 @@
 | **`Stage B Full (w/ Path 2)`** | **`-15.95%`** | `-16.89%` | `+5.53%` | `-11.30%` | 23/29 | **`1.68 s` / `10.41 s`** |
 | **`Stage B Full + dch`（正交）** | **`-20.29%`** | `-19.14%` | `-6.04%` | **`-25.10%`** | 23/29 | `40.53 s` / `49.27 s` |
 
-- **ISCAS89 观察**：`Stage B Full`（`-15.95%`, core `1.68 s`）延迟优于全部三个 ABC 基线（`abc_resyn2_dch` `-14.78%`、`abc_dch` `-11.72%`、`abc_resyn2` `-11.07%`）且核心加速 **23.4×–25.8×**；正交组合 `Stage B Full + dch` 将延迟压至 **`-20.29%`**（ADP `-25.10%`），显著优于 `abc_dch`（`-11.72%`）与 `abc_resyn2_dch`（`-14.78%`）。在该小规模控制套件上 `Stage A`（`-20.36%`）与 `w/o Path 2`（`-20.86%`）单方法延迟略高于 `Stage B Full`，报告中诚实并列呈现。
+- **ISCAS89 观察**：`Stage B Full`（`-15.95%`, core `1.68 s`）延迟优于全部三个 ABC 基线（`abc_resyn2_dch` `-14.78%`、`abc_dch` `-11.72%`、`abc_resyn2` `-11.07%`）；正交组合 `Stage B Full + dch` 将延迟压至 **`-20.29%`**（ADP `-25.10%`），显著优于 `abc_dch`（`-11.72%`）与 `abc_resyn2_dch`（`-14.78%`）。在该小规模控制套件上 `Stage A`（`-20.36%`）与 `w/o Path 2`（`-20.86%`）单方法延迟优于 `Stage B Full`（延迟 GM 更低），报告中诚实并列呈现。
 
 ---
 

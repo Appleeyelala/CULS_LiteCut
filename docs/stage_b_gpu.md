@@ -1,6 +1,7 @@
 # Stage B 开发蓝图：GPU 原生多区域端到端可微梯度联合优化（`rw4b-grad`）
 
-> **文档定位**：本蓝图面向 `CULS-LiteCut (4B)` 项目的核心范式跃迁阶段（Stage B），在已封存验证的 Stage A GPU 底座（全量 905 电路 ASAP7 Delay `-10.22%`、Area `+3.73%`、ADP `-6.88%`、`$313.9\times$` 核心加速、`905/905` 零崩溃、`904/904` 完成电路 `cec` 通过）之上，给出**多区域、多路径端到端可微梯度联合优化器**的总体架构、精确数学建模、CUDA 工程布局与分阶段验收标准。
+> **文档定位**：本蓝图面向 `CULS-LiteCut (4B)` 项目的核心范式跃迁阶段（Stage B），给出**多区域、多路径端到端可微梯度联合优化器**的总体架构、精确数学建模、CUDA 工程布局与分阶段验收标准。
+> **实现边界说明（Codex P1-8 澄清）**：当前锁版 Stage B（`stageb-v3-codex-verified`）的候选生成与打分完全基于 **4 输入 NPN 改写库 + 显式可微到达时间/扇出压摆代理**，评测流程**未调用** LiteCut Student 神经网络推理；正式论文表请以单一脚本自动生成的 [StageB_统一口径论文终表_非forgeEDA.md](StageB_统一口径论文终表_非forgeEDA.md) 为准。
 
 ---
 
@@ -121,7 +122,7 @@ $$\text{load}_{\tau_{\text{fo}}}(u) = \text{SoftPlus}_{\tau_{\text{fo}}}\!\big(\
 
 其一阶导数 $\sigma(u) = \text{sigmoid}\!\big((\mathbb{E}[\text{fo}(u)] - 1)/\tau_{\text{fo}}\big) \in (0,1)$ 全程 $C^\infty$ 光滑有界。
 
-#### 3. 实时微子图精确按层前向传播（保证任意 one-hot 顶点与离散图 100% 逐位一致）
+#### 3. 实时微子图按层前向传播与重建后真图守卫（连续松弛与离散虚拟图对齐，提交前在真实重建图上硬校验单调性）
 定义字面量 $\text{lit} = (u \ll 1) \mid c$ 的边到达时间与边 Slew 辅助映射：
 * 若 $u = 0$（常量）：$\tilde{a}(\text{lit}) = 0,\; \tilde{s}(\text{lit}) = 0$；
 * 若 $1 \le u \le N_{\text{PI}}$（主输入）：当 $c = 1$（负相边）时 $\tilde{a}(\text{lit}) = \alpha_{\text{pi}} \cdot \text{load}_{\tau_{\text{fo}}}(u),\; \tilde{s}(\text{lit}) = \text{load}_{\tau_{\text{fo}}}(u)$；当 $c = 0$（正相边）时 $\tilde{a}(\text{lit}) = 0,\; \tilde{s}(\text{lit}) = 0$；

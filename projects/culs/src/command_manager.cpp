@@ -132,7 +132,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     std::string gradOptim = "adam";
     bool stageAFallback = false;
     bool menuGreedy = false;
-    int rebuildTopK = 1;
+    int rebuildTopK = 3;
     std::string rebuildTopKMode = "fallback";
     float foDriveKnee = 4.0f;
     float foLowWeight = 0.25f;

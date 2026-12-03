@@ -48,7 +48,7 @@ struct Rw4BParams {
     std::string gradOptim = "adam"; // "adam" or "sgd" (global-norm-scaled SGD)
     bool stageAFallback = false;    // Phase 5 (P0-D): add guarded Stage A greedy candidate to discrete line search
     bool menuGreedy = false;        // P1-3 attribution: fixed Stage B menu + guard, greedy local ADP choice (no gradient)
-    int rebuildTopK = 1;
+    int rebuildTopK = 3;
     std::string rebuildTopKMode = "fallback"; // "fallback" (only try rank 2..K if rank 1 fails/worse than noop) or "rerank"
     float foDriveKnee = 4.0f;       // Stage B v4 Path 2 dual-slope drive knee F_drive
     float foLowWeight = 0.25f;      // Stage B v4 Path 2 low-fanout slope weight w_low (1.0 = legacy single-slope)

@@ -33,7 +33,7 @@ public:
               float gradStepClip = 0.35f, float gradTauFo = 0.1f,
               const std::string & gradThetas = "0.35,0.50,0.65,0.75,0.85,0.92,0.96,0.985",
               const std::string & gradOptim = "adam", bool stageAFallback = false, bool menuGreedy = false,
-              int rebuildTopK = 1, bool gradTrace = false,
+              int rebuildTopK = 3, bool gradTrace = false,
               const std::string & rebuildTopKMode = "fallback",
               float foDriveKnee = 4.0f, float foLowWeight = 0.25f,
               bool techAreaCal = false, float etaCut = 0.25f);

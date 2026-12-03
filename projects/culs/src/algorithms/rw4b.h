@@ -39,7 +39,7 @@ struct Rw4BParams {
     bool noFoGrad = false;  // Stage B ablation: zero out Path 2 fanout-coupled adjoint gradient (g_fo = 0)
     bool deterministic = false; // Phase 0: deterministic host-ordered reductions (bit-exact reproducible)
     // Phase 3 (P1-C1/C3): explicit CLI parameterization for Stage B constants
-    float gradLamArea = 2.0f;   // Stage B area term weight (v4 default: 2.0)
+    float gradLamArea = 1.0f;   // Stage B area term weight (v4 default: 1.0; 2.0 for tight-area Pareto)
     float gradZ0 = 2.5f;        // Stage B warm-start no-op logit z_{m,0}
     float gradTauPFinal = 0.45f;// Stage B final softmax temperature tauP
     float gradStepClip = 0.35f; // Stage B per-step logit update clip

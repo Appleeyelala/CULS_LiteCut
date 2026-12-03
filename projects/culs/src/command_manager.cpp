@@ -123,7 +123,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     float foIncTh = 6.0f;
     bool noFoGrad = false;
     bool deterministic = false;
-    float gradLamArea = 2.0f;
+    float gradLamArea = 1.0f;
     float gradZ0 = 2.5f;
     float gradTauPFinal = 0.45f;
     float gradStepClip = 0.35f;

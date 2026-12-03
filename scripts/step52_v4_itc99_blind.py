@@ -91,15 +91,16 @@ def main() -> int:
 
     abc_sha = sha256_file(ABC_EVAL)
     lib_sha = sha256_file(LIB_ASAP7)
-    cache_data = json.loads(args.abc_cache.read_text()) if args.abc_cache.is_file() else {}
+    cache_raw = json.loads(args.abc_cache.read_text()) if args.abc_cache.is_file() else {}
+    cache_entries = cache_raw.get("entries", cache_raw)
 
     abc_tags = ["orig_map", "abc_resyn2", "abc_dch", "abc_resyn2_dch"]
     results: dict[str, dict[str, dict]] = {t: {} for t in abc_tags}
     for t in abc_tags:
         for c in circuits:
-            k = f"{abc_sha[:12]}:{lib_sha[:12]}:{c['sha256']}:{t}"
-            if k in cache_data and cache_data[k].get("delay_ps"):
-                rec = dict(cache_data[k])
+            k = f"{t}||{c['sha256']}"
+            if k in cache_entries and cache_entries[k].get("delay_ps"):
+                rec = dict(cache_entries[k])
                 rec["opt_wall_s"] = float(rec.get("opt_core_s") or 0.0)
                 rec["e2e_s"] = float(rec.get("e2e_abc_s") or rec.get("e2e_s") or 0.0)
                 results[t][c["cid"]] = rec

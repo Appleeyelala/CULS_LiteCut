@@ -2734,7 +2734,8 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                                         ? (tplArea * (static_cast<float>(nodesAdded) / static_cast<float>(tplAnds)))
                                         : static_cast<float>(nodesAdded);
                         }
-                        float deltaALib = aCand - static_cast<float>(remAll.size());
+                        float aOrig = kAsap7MedianAreaPerAnd * static_cast<float>(remAll.size());
+                        float deltaALib = aCand - aOrig;
                         float cutPen = params.etaCut * static_cast<float>(std::max(0, cutOrigLeaves - 2));
                         gc.deltaArea = deltaALib + cutPen;
                     } else {

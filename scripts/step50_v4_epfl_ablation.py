@@ -100,6 +100,7 @@ def main() -> int:
     parser.add_argument("--run", required=True, type=Path)
     parser.add_argument("--gpuls", required=True, type=Path)
     parser.add_argument("--abc-cache", type=Path, default=DEFAULT_ABC_CACHE)
+    parser.add_argument("--ref-summary", type=Path, default=None, help="Optional Job 66844 step50_summary.json to reuse v3_ref & v4_step1")
     parser.add_argument("--workers", type=int, default=16)
     args = parser.parse_args()
 
@@ -149,10 +150,35 @@ def main() -> int:
                 _, cid, res = f.result()
                 orig_map[cid] = res
 
-    # 4) Run GPU optimization for v3_ref, v4_step1, v4_full (v4_full_dch reuses v4_full AIG!)
+    # 4) Run GPU optimization (optionally reusing v3_ref & v4_step1 from --ref-summary)
     gpu_out: dict[str, dict[str, dict]] = {m[0]: {} for m in METHODS}
+    reused_tags: set[str] = set()
+    ref_summary_data = None
+    if args.ref_summary and args.ref_summary.is_file():
+        ref_summary_data = json.loads(args.ref_summary.read_text())
+        per_c = {row["cid"]: row for row in ref_summary_data.get("per_circuit", [])}
+        for rtag in ("v3_ref", "v4_step1"):
+            if rtag in ref_summary_data.get("summaries", {}) and all(c["cid"] in per_c and rtag in per_c[c["cid"]] for c in epfl_circuits):
+                for c in epfl_circuits:
+                    cid = c["cid"]
+                    o = orig_map[cid]
+                    rr = per_c[cid][rtag]
+                    gpu_out[rtag][cid] = {
+                        "status": "OK",
+                        "delay_ps": o["delay_ps"] * (1.0 + rr["delay_pct"] / 100.0),
+                        "area": o["area"] * (1.0 + rr["area_pct"] / 100.0),
+                        "cec": rr["cec"],
+                        "ranks": rr.get("ranks", []),
+                        "total_opt_s": 0.0,
+                        "e2e_s": 0.0,
+                    }
+                reused_tags.add(rtag)
+        print(f"[step50] Reused {sorted(reused_tags)} from {args.ref_summary}", flush=True)
+
     map_jobs = []
     for tag, flags, abc_flow in METHODS:
+        if tag in reused_tags:
+            continue
         if tag == "v4_full_dch":
             for c in epfl_circuits:
                 cid = c["cid"]
@@ -217,8 +243,8 @@ def main() -> int:
             "delay_med_pct": (statistics.median(d_r) - 1.0) * 100.0,
             "area_gm_pct": (_gm(a_r) - 1.0) * 100.0,
             "adp_gm_pct": (_gm(adp_r) - 1.0) * 100.0,
-            "opt_s": sum(recs[c]["total_opt_s"] for c in cids),
-            "e2e_s": sum(recs[c]["e2e_s"] for c in cids),
+            "opt_s": ref_summary_data["summaries"][tag]["opt_s"] if tag in reused_tags else sum(recs[c]["total_opt_s"] for c in cids),
+            "e2e_s": ref_summary_data["summaries"][tag]["e2e_s"] if tag in reused_tags else sum(recs[c]["e2e_s"] for c in cids),
             "vs_v3_delay": {"W": wd, "L": ld, "T": len(cids) - wd - ld, "p": _wilcoxon_log_p(d_r, ref_d)},
             "vs_v3_adp": {"W": wa, "L": la, "T": len(cids) - wa - la, "p": _wilcoxon_log_p(adp_r, ref_adp)},
         }

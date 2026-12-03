@@ -45,6 +45,7 @@ struct GradProblem {
     std::vector<int> candCount;        // [M], 2 <= K_m <= kGradMaxK
     std::vector<int> candWarmBestK;    // [M], 0 if no positive Stage A cand, else 1..K_m-1 best Stage A ADP cand
     std::vector<int> candDeltaAnd;     // [M * kGradMaxK]
+    std::vector<float> candDeltaArea;  // [M * kGradMaxK], equals candDeltaAnd unless --tech-area-cal is enabled
     std::vector<int> candWireLit;      // [M * kGradMaxK], >= 0 if wire-fold literal, -1 if micro-subgraph
     std::vector<int> candNumGates;     // [M * kGradMaxK], 0 if wire-fold, else 1..kGradMaxSubGates (k=0 has 1)
     std::vector<SubGate> candSubGates; // [M * kGradMaxK * kGradMaxSubGates]

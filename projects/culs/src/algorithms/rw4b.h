@@ -39,7 +39,7 @@ struct Rw4BParams {
     bool noFoGrad = false;  // Stage B ablation: zero out Path 2 fanout-coupled adjoint gradient (g_fo = 0)
     bool deterministic = false; // Phase 0: deterministic host-ordered reductions (bit-exact reproducible)
     // Phase 3 (P1-C1/C3): explicit CLI parameterization for Stage B constants
-    float gradLamArea = 1.0f;   // Stage B area term weight (distinct from legacy Stage A lamArea=0.05)
+    float gradLamArea = 2.0f;   // Stage B area term weight (v4 default: 2.0)
     float gradZ0 = 2.5f;        // Stage B warm-start no-op logit z_{m,0}
     float gradTauPFinal = 0.45f;// Stage B final softmax temperature tauP
     float gradStepClip = 0.35f; // Stage B per-step logit update clip
@@ -49,6 +49,11 @@ struct Rw4BParams {
     bool stageAFallback = false;    // Phase 5 (P0-D): add guarded Stage A greedy candidate to discrete line search
     bool menuGreedy = false;        // P1-3 attribution: fixed Stage B menu + guard, greedy local ADP choice (no gradient)
     int rebuildTopK = 1;
+    std::string rebuildTopKMode = "fallback"; // "fallback" (only try rank 2..K if rank 1 fails/worse than noop) or "rerank"
+    float foDriveKnee = 4.0f;       // Stage B v4 Path 2 dual-slope drive knee F_drive
+    float foLowWeight = 0.25f;      // Stage B v4 Path 2 low-fanout slope weight w_low (1.0 = legacy single-slope)
+    bool techAreaCal = false;       // Stage B v4 Step 2: offline ASAP7 4-cut NPN template area calibration
+    float etaCut = 0.25f;           // Stage B v4 Step 2: cut-leaf expansion penalty eta_cut
     bool gradTrace = false;
     int verbose = 1;
 };

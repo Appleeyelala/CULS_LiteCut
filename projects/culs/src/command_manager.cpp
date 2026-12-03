@@ -123,7 +123,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     float foIncTh = 6.0f;
     bool noFoGrad = false;
     bool deterministic = false;
-    float gradLamArea = 1.0f;
+    float gradLamArea = 2.0f;
     float gradZ0 = 2.5f;
     float gradTauPFinal = 0.45f;
     float gradStepClip = 0.35f;
@@ -133,6 +133,11 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     bool stageAFallback = false;
     bool menuGreedy = false;
     int rebuildTopK = 1;
+    std::string rebuildTopKMode = "fallback";
+    float foDriveKnee = 4.0f;
+    float foLowWeight = 0.25f;
+    bool techAreaCal = false;
+    float etaCut = 0.25f;
     bool gradTrace = false;
 
     CLI::App parser("Perform GPU fanout-aware global sensitivity 4B rewrite");
@@ -166,6 +171,12 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_flag("--menu-greedy", menuGreedy, descWithDefault("Stage B attribution: fixed Stage B menu + guard, greedy local ADP choice (no gradient)", menuGreedy));
     parser.add_option("--rebuild-top-k", rebuildTopK, "Stage B: distinct discrete proposals to rebuild and rerank (1 keeps the original policy)")
         ->check(CLI::Range(1, 9));
+    parser.add_option("--rebuild-top-k-mode", rebuildTopKMode, "Stage B: rebuild top-k mode (fallback or rerank) [default = fallback]")
+        ->check(CLI::IsMember({"fallback", "rerank"}));
+    parser.add_option("--fo-drive-knee", foDriveKnee, descWithDefault("Stage B: Path 2 dual-slope drive knee F_drive", foDriveKnee));
+    parser.add_option("--fo-low-weight", foLowWeight, descWithDefault("Stage B: Path 2 low-fanout slope weight w_low", foLowWeight));
+    parser.add_flag("--tech-area-cal", techAreaCal, descWithDefault("Stage B: offline ASAP7 4-cut NPN template area calibration", techAreaCal));
+    parser.add_option("--eta-cut", etaCut, descWithDefault("Stage B: cut-leaf expansion penalty eta_cut", etaCut));
     parser.add_flag("--grad-trace", gradTrace, "Stage B: report fixed-objective metrics during gradient optimization");
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));
     parser.add_flag("-m", structMacro, descWithDefault("v3-gated GPU struct macro {orig,bal,rfz,bal_rfz}", structMacro));
@@ -182,8 +193,11 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
         !std::isfinite(gradLr) || gradLr < 0.0f ||
         !std::isfinite(gradStepClip) || gradStepClip <= 0.0f ||
         !std::isfinite(gradLamArea) || !std::isfinite(gradZ0) ||
+        !std::isfinite(foDriveKnee) || foDriveKnee < 1.0f ||
+        !std::isfinite(foLowWeight) || foLowWeight < 0.0f || foLowWeight > 1.0f ||
+        !std::isfinite(etaCut) || etaCut < 0.0f ||
         !std::isfinite(fanoutAlpha) || !std::isfinite(piFanoutAlpha) || !std::isfinite(slewBeta)) {
-        fprintf(stderr, "rw4b: invalid non-finite or non-positive numerical parameter\n");
+        fprintf(stderr, "rw4b: invalid non-finite or out-of-range numerical parameter\n");
         return 1;
     }
 
@@ -191,7 +205,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     aigman.rw4b(rounds, fanoutAlpha, piFanoutAlpha, slewBeta, lamArea, macroMode, noBudget, legacyV1, foCap,
                 !noAdp, adpW, slackKappa, jointGrad, gradSteps, gradCheck, tnsRho, discLam, gradLr, foIncLam, foIncTh,
                 noFoGrad, deterministic, gradLamArea, gradZ0, gradTauPFinal, gradStepClip, gradTauFo, gradThetas, gradOptim, stageAFallback, menuGreedy,
-                rebuildTopK, gradTrace);
+                rebuildTopK, gradTrace, rebuildTopKMode, foDriveKnee, foLowWeight, techAreaCal, etaCut);
     return 0;
 }
 

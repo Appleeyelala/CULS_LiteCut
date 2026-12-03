@@ -24,6 +24,7 @@
 
 namespace {
 #include "algorithms/rewrite_library.inc"
+#include "algorithms/asap7_npn_area.inc"
 } // namespace
 
 namespace rw4b {
@@ -2134,7 +2135,15 @@ static float computeHostHardDelay(int nPIs, int nPOs,
         int l = outs[i];
         fo[l >> 1]++; if (l & 1) negFo[l >> 1]++;
     }
-    auto loadH = [](int c) -> float { return c > 1 ? static_cast<float>(c - 1) : 0.0f; };
+    auto loadH = [&](int c) -> float {
+        float fc = static_cast<float>(c);
+        if (params.jointGrad) {
+            float l1 = fc > 1.0f ? (fc - 1.0f) : 0.0f;
+            float l2 = fc > params.foDriveKnee ? (fc - params.foDriveKnee) : 0.0f;
+            return params.foLowWeight * l1 + (1.0f - params.foLowWeight) * l2;
+        }
+        return c > 1 ? (fc - 1.0f) : 0.0f;
+    };
     std::vector<float> arr(nObjs, 0.0f), outSlew(nObjs, 0.0f);
     std::vector<float> negExtra(nPIs + 1, 0.0f), negSlew(nPIs + 1, 0.0f);
     for (int id = 1; id <= nPIs; ++id) {
@@ -2512,6 +2521,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
 
             struct GradCandHost {
                 int cls, rt, uPhase, flip, deltaAnd, wireLit;
+                float deltaArea = 0.0f;
                 int leaves[4];
                 int match[54];
                 int hitCnt, hitIds[8];
@@ -2560,6 +2570,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     const MenuSlot & ms = slots[s];
                     Cut4B cut = hCuts[static_cast<size_t>(root) * kCutSetSize + ms.cutSlot];
                     if (!cut.used || cut.nLeaves < 3) continue;
+                    int cutOrigLeaves = cut.nLeaves;
                     if (cut.nLeaves == 3) cut.leaves[3] = 0;
 
                     int uPhase = hLib.pPhases[cut.truthtable];
@@ -2698,12 +2709,37 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                                     enc[b] = -1 - localIdx[en];
                                 }
                             }
-                            float ld = (j == rt) ? 0.0f : (eFo[j] > 1 ? static_cast<float>(eFo[j] - 1) : 0.0f);
+                            float ld = 0.0f;
+                            if (j != rt) {
+                                float fe = static_cast<float>(eFo[j]);
+                                float l1 = fe > 1.0f ? (fe - 1.0f) : 0.0f;
+                                float l2 = fe > params.foDriveKnee ? (fe - params.foDriveKnee) : 0.0f;
+                                ld = params.foLowWeight * l1 + (1.0f - params.foLowWeight) * l2;
+                            }
                             gc.subGates[g] = {enc[0], enc[1], ld};
                         }
                     }
 
                     gc.deltaAnd = nodesAdded - static_cast<int>(remAll.size());
+                    if (params.techAreaCal) {
+                        float aCand = 0.0f;
+                        if (nodesAdded > 0) {
+                            int tplAnds = (cls >= 0 && cls < 222 && ms.subgr >= 0 && ms.subgr < 20)
+                                              ? kAsap7NpnSubgrAnds[cls][ms.subgr]
+                                              : 0;
+                            float tplArea = (cls >= 0 && cls < 222 && ms.subgr >= 0 && ms.subgr < 20)
+                                                ? kAsap7NpnSubgrArea[cls][ms.subgr]
+                                                : 0.0f;
+                            aCand = (tplAnds > 0 && tplArea > 0.0f)
+                                        ? (tplArea * (static_cast<float>(nodesAdded) / static_cast<float>(tplAnds)))
+                                        : static_cast<float>(nodesAdded);
+                        }
+                        float deltaALib = aCand - static_cast<float>(remAll.size());
+                        float cutPen = params.etaCut * static_cast<float>(std::max(0, cutOrigLeaves - 2));
+                        gc.deltaArea = deltaALib + cutPen;
+                    } else {
+                        gc.deltaArea = static_cast<float>(gc.deltaAnd);
+                    }
                     gc.hitCnt = hitCnt;
                     for (int t = 0; t < hitCnt; ++t) gc.hitIds[t] = hitIds[t];
                     gc.remAll = std::move(remAll);
@@ -2836,9 +2872,10 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             }
 
             // Pack GradProblem for GPU joint gradient solver
+            const float gradDepth0 = computeHostHardDelay(nPIs, nPOs, f0, f1, outs, params);
             GradProblem prob;
             prob.nPIs = nPIs; prob.nPOs = nPOs; prob.nObjs = nObjs; prob.nNodes = nNodes;
-            prob.maxLv = maxLv; prob.depth0 = depth; prob.tau0 = tau;
+            prob.maxLv = maxLv; prob.depth0 = gradDepth0; prob.tau0 = tau;
             prob.f0 = &f0; prob.f1 = &f1; prob.outs = &outs; prob.lvOff = &lvOff;
             prob.foBase.assign(nObjs, 0);
             for (int u = 1; u <= nPIs; ++u) prob.foBase[u] = params.piPhaseAware ? hNegFo[u] : hFo[u];
@@ -2850,6 +2887,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             prob.candCount.resize(M);
             prob.candWarmBestK.assign(M, 0);
             prob.candDeltaAnd.assign(M * kGradMaxK, 0);
+            prob.candDeltaArea.assign(M * kGradMaxK, 0.0f);
             prob.candWireLit.assign(M * kGradMaxK, -1);
             prob.candNumGates.assign(M * kGradMaxK, 0);
             prob.candSubGates.assign(static_cast<size_t>(M) * kGradMaxK * kGradMaxSubGates, {0, 0, 0.0f});
@@ -2867,6 +2905,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 // k = 0 (no-op): 1-gate micro-subgraph reading original (f0[r], f1[r])
                 int slot0 = m * kGradMaxK + 0;
                 prob.candDeltaAnd[slot0] = 0;
+                prob.candDeltaArea[slot0] = 0.0f;
                 prob.candWireLit[slot0] = -1;
                 prob.candNumGates[slot0] = 1;
                 prob.candSubGates[slot0 * kGradMaxSubGates + 0] = {f0[r], f1[r], 0.0f};
@@ -2876,6 +2915,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     const auto & gc = reg.cands[k - 1];
                     int slot = m * kGradMaxK + k;
                     prob.candDeltaAnd[slot] = gc.deltaAnd;
+                    prob.candDeltaArea[slot] = gc.deltaArea;
                     prob.candWireLit[slot] = gc.wireLit;
                     if (gc.wireLit < 0) {
                         int nG = static_cast<int>(gc.subGates.size());
@@ -3113,17 +3153,16 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             };
 
             const bool rerank = params.rebuildTopK > 1;
-            const float rebuildBaseline = rerank && !gStats.proposals.empty()
-                ? computeHostHardDelay(nPIs, nPOs, f0, f1, outs, params)
-                : depth;
+            const bool fallbackMode = (params.rebuildTopKMode == "fallback");
+            const float rebuildBaseline = gradDepth0;
             const float rebuildTol = 1e-3f * std::max(1.0f, rebuildBaseline);
             const DiscProposal * bestProposal = nullptr;
             RebuiltProposal bestGraph;
-            float bestRebuiltDelay = depth;
+            float bestRebuiltDelay = rebuildBaseline;
             float bestScore = 0.0f;
             int bestRank = 0;
             int firstApplied = 0, firstDeltaAnd = 0;
-            float firstRebuiltDelay = depth;
+            float firstRebuiltDelay = rebuildBaseline;
             for (size_t k = 0; k < gStats.proposals.size(); ++k) {
                 const DiscProposal & proposal = gStats.proposals[k];
                 RebuiltProposal graph = rebuildProposal(proposal);
@@ -3143,7 +3182,19 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                            rnd + 1, k + 1, proposal.theta, graph.applied, proposal.delay, rebuildBaseline,
                            rebuiltDelay, deltaAnd, actualScore, static_cast<int>(feasible));
                 }
-                if (!feasible || (rerank && actualScore >= bestScore - 1e-7f)) continue;
+                if (!feasible) continue;
+                if (rerank) {
+                    if (fallbackMode) {
+                        if (actualScore >= -1e-7f) continue;
+                        bestProposal = &proposal;
+                        bestGraph = std::move(graph);
+                        bestRebuiltDelay = rebuiltDelay;
+                        bestScore = actualScore;
+                        bestRank = static_cast<int>(k) + 1;
+                        break;
+                    }
+                    if (actualScore >= bestScore - 1e-7f) continue;
+                }
                 bestProposal = &proposal;
                 bestGraph = std::move(graph);
                 bestRebuiltDelay = rebuiltDelay;
@@ -3155,14 +3206,14 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 const auto & first = gStats.proposals.front();
                 printf("rw4b-grad round %d: REBUILD_REVERT M=%d applied=0(cand=%d,raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=0 proposals=%zu\n",
                        rnd + 1, M, firstApplied, first.raw, first.theta, gStats.avgMaxProb,
-                       gStats.initLoss, gStats.finalLoss, first.delay, depth, firstRebuiltDelay, firstDeltaAnd,
+                       gStats.initLoss, gStats.finalLoss, first.delay, rebuildBaseline, firstRebuiltDelay, firstDeltaAnd,
                        gStats.msGradLoop, gStats.msDiscSearch, first.rejected, first.preGuardDelay, gStats.proposals.size());
             } else if (params.verbose >= 1) {
-                const DiscProposal noOp = {{}, 0.0f, -1.0f, depth, depth, 0, 0};
+                const DiscProposal noOp = {{}, 0.0f, -1.0f, rebuildBaseline, rebuildBaseline, 0, 0};
                 const DiscProposal & report = bestProposal ? *bestProposal : noOp;
                 printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=%d proposals=%zu\n",
                        rnd + 1, M, bestGraph.applied, report.raw, report.theta, gStats.avgMaxProb,
-                       gStats.initLoss, gStats.finalLoss, report.delay, depth, bestRebuiltDelay,
+                       gStats.initLoss, gStats.finalLoss, report.delay, rebuildBaseline, bestRebuiltDelay,
                        bestProposal ? static_cast<int>(bestGraph.f0.size()) - nObjs : 0,
                        gStats.msGradLoop, gStats.msDiscSearch, report.rejected, report.preGuardDelay,
                        bestRank, gStats.proposals.size());

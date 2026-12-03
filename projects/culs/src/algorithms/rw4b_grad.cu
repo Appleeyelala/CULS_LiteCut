@@ -46,7 +46,22 @@ __device__ inline float lse2W(float a, float b, float gamma, float & w0, float &
     return m + gamma * logf(s);
 }
 
-__device__ inline void readLitSmooth(int lit, int nPIs, float piAlpha, float tauFo, bool piPhaseAware,
+__device__ inline float dualSlopeLoadSmoothF(float ef, float tauFo, float fDrive, float wLow) {
+    return wLow * softplusF(ef - 1.0f, tauFo) + (1.0f - wLow) * softplusF(ef - fDrive, tauFo);
+}
+
+__device__ inline float dualSlopeLoadDerivF(float ef, float tauFo, float fDrive, float wLow) {
+    return wLow * sigmoidF(ef - 1.0f, tauFo) + (1.0f - wLow) * sigmoidF(ef - fDrive, tauFo);
+}
+
+__device__ inline float dualSlopeLoadHardF(float ef, float fDrive, float wLow) {
+    float l1 = ef > 1.0f ? (ef - 1.0f) : 0.0f;
+    float l2 = ef > fDrive ? (ef - fDrive) : 0.0f;
+    return wLow * l1 + (1.0f - wLow) * l2;
+}
+
+__device__ inline void readLitSmooth(int lit, int nPIs, float piAlpha, float tauFo,
+                                     float fDrive, float wLow, bool piPhaseAware,
                                      const float * d_expFo, const float * d_arr, const float * d_slew,
                                      float & aOut, float & sOut) {
     int u = lit >> 1;
@@ -57,7 +72,7 @@ __device__ inline void readLitSmooth(int lit, int nPIs, float piAlpha, float tau
     }
     if (u <= nPIs) {
         if (piPhaseAware && (lit & 1)) {
-            float ld = softplusF(d_expFo[u] - 1.0f, tauFo);
+            float ld = dualSlopeLoadSmoothF(d_expFo[u], tauFo, fDrive, wLow);
             aOut = piAlpha * ld;
             sOut = ld;
         } else {
@@ -70,7 +85,8 @@ __device__ inline void readLitSmooth(int lit, int nPIs, float piAlpha, float tau
     sOut = d_slew[u];
 }
 
-__device__ inline void readLitHard(int lit, int nPIs, float piAlpha, bool piPhaseAware,
+__device__ inline void readLitHard(int lit, int nPIs, float piAlpha,
+                                   float fDrive, float wLow, bool piPhaseAware,
                                    const float * d_expFo, const float * d_arr, const float * d_slew,
                                    float & aOut, float & sOut) {
     int u = lit >> 1;
@@ -81,7 +97,7 @@ __device__ inline void readLitHard(int lit, int nPIs, float piAlpha, bool piPhas
     }
     if (u <= nPIs) {
         if (piPhaseAware && (lit & 1)) {
-            float ld = d_expFo[u] > 1.0f ? (d_expFo[u] - 1.0f) : 0.0f;
+            float ld = dualSlopeLoadHardF(d_expFo[u], fDrive, wLow);
             aOut = piAlpha * ld;
             sOut = ld;
         } else {
@@ -191,7 +207,8 @@ __global__ void k_discretize_and_exp_fo(
 
 __global__ void k_fwd_level(
     int startId, int count, int nPIs,
-    float alpha, float piAlpha, float beta, float gamma, float gammaS, float tauFo, bool piPhaseAware,
+    float alpha, float piAlpha, float beta, float gamma, float gammaS, float tauFo,
+    float fDrive, float wLow, bool piPhaseAware,
     const int * d_f0, const int * d_f1, const int * d_isRegionRoot,
     const int * d_candCount, const int * d_candWireLit, const int * d_candNumGates,
     const SubGate * d_candSubGates, const float * d_prob, const float * d_expFo,
@@ -201,12 +218,12 @@ __global__ void k_fwd_level(
     if (idx >= count) return;
     int v = startId + idx;
     int m = d_isRegionRoot[v];
-    float ldV = softplusF(d_expFo[v] - 1.0f, tauFo);
+    float ldV = dualSlopeLoadSmoothF(d_expFo[v], tauFo, fDrive, wLow);
 
     if (m < 0) {
         float a0, s0, a1, s1;
-        readLitSmooth(d_f0[v], nPIs, piAlpha, tauFo, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
-        readLitSmooth(d_f1[v], nPIs, piAlpha, tauFo, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
+        readLitSmooth(d_f0[v], nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
+        readLitSmooth(d_f1[v], nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
         float wa0, wa1, ws0, ws1;
         float aIn = lse2W(a0, a1, gamma, wa0, wa1);
         float sIn = lse2W(s0, s1, gammaS, ws0, ws1);
@@ -229,7 +246,7 @@ __global__ void k_fwd_level(
         float aK, sOutK, sInRoot = 0.0f;
 
         if (wLit >= 0) {
-            readLitSmooth(wLit, nPIs, piAlpha, tauFo, piPhaseAware, d_expFo, d_arr, d_slew, aK, sOutK);
+            readLitSmooth(wLit, nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, aK, sOutK);
         } else {
             int nG = d_candNumGates[slot];
             float gaArr[kGradMaxSubGates];
@@ -239,14 +256,14 @@ __global__ void k_fwd_level(
                 SubGate sg = d_candSubGates[gBase + g];
                 float a0, s0, a1, s1;
                 if (sg.src0 >= 0) {
-                    readLitSmooth(sg.src0, nPIs, piAlpha, tauFo, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
+                    readLitSmooth(sg.src0, nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
                 } else {
                     int p = -1 - sg.src0;
                     a0 = gaArr[p];
                     s0 = gaSlew[p];
                 }
                 if (sg.src1 >= 0) {
-                    readLitSmooth(sg.src1, nPIs, piAlpha, tauFo, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
+                    readLitSmooth(sg.src1, nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
                 } else {
                     int p = -1 - sg.src1;
                     a1 = gaArr[p];
@@ -279,7 +296,7 @@ __global__ void k_fwd_level(
 // Hard-max discrete forward kernel for multi-threshold discrete line search
 __global__ void k_fwd_level_hard(
     int startId, int count, int nPIs,
-    float alpha, float piAlpha, float beta, bool piPhaseAware,
+    float alpha, float piAlpha, float beta, float fDrive, float wLow, bool piPhaseAware,
     const int * d_f0, const int * d_f1, const int * d_isRegionRoot,
     const int * d_discChoice, const int * d_candWireLit, const int * d_candNumGates,
     const SubGate * d_candSubGates, const float * d_expFo,
@@ -288,12 +305,12 @@ __global__ void k_fwd_level_hard(
     if (idx >= count) return;
     int v = startId + idx;
     int m = d_isRegionRoot[v];
-    float ldV = d_expFo[v] > 1.0f ? (d_expFo[v] - 1.0f) : 0.0f;
+    float ldV = dualSlopeLoadHardF(d_expFo[v], fDrive, wLow);
 
     if (m < 0) {
         float a0, s0, a1, s1;
-        readLitHard(d_f0[v], nPIs, piAlpha, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
-        readLitHard(d_f1[v], nPIs, piAlpha, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
+        readLitHard(d_f0[v], nPIs, piAlpha, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
+        readLitHard(d_f1[v], nPIs, piAlpha, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
         float aIn = a0 >= a1 ? a0 : a1;
         float sIn = s0 >= s1 ? s0 : s1;
         d_arr[v] = aIn + 1.0f + alpha * ldV * (1.0f + beta * sIn);
@@ -306,7 +323,7 @@ __global__ void k_fwd_level_hard(
     int wLit = d_candWireLit[slot];
     if (wLit >= 0) {
         float aK, sK;
-        readLitHard(wLit, nPIs, piAlpha, piPhaseAware, d_expFo, d_arr, d_slew, aK, sK);
+        readLitHard(wLit, nPIs, piAlpha, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, aK, sK);
         d_arr[v] = aK;
         d_slew[v] = sK;
         return;
@@ -320,14 +337,14 @@ __global__ void k_fwd_level_hard(
         SubGate sg = d_candSubGates[gBase + g];
         float a0, s0, a1, s1;
         if (sg.src0 >= 0) {
-            readLitHard(sg.src0, nPIs, piAlpha, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
+            readLitHard(sg.src0, nPIs, piAlpha, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a0, s0);
         } else {
             int p = -1 - sg.src0;
             a0 = gaArr[p];
             s0 = gaSlew[p];
         }
         if (sg.src1 >= 0) {
-            readLitHard(sg.src1, nPIs, piAlpha, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
+            readLitHard(sg.src1, nPIs, piAlpha, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a1, s1);
         } else {
             int p = -1 - sg.src1;
             a1 = gaArr[p];
@@ -346,16 +363,16 @@ __global__ void k_fwd_level_hard(
 // ---------------- Kernel 3: Loss Reduction (double) & PO Adjoints ----------------
 
 __global__ void k_extract_po_arr(
-    int nPOs, int nPIs, float piAlpha, float tauFo, bool piPhaseAware, bool hardMode,
+    int nPOs, int nPIs, float piAlpha, float tauFo, float fDrive, float wLow, bool piPhaseAware, bool hardMode,
     const int * d_outs, const float * d_expFo, const float * d_arr, const float * d_slew,
     float * d_poArr) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= nPOs) return;
     float a, s;
     if (hardMode) {
-        readLitHard(d_outs[i], nPIs, piAlpha, piPhaseAware, d_expFo, d_arr, d_slew, a, s);
+        readLitHard(d_outs[i], nPIs, piAlpha, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a, s);
     } else {
-        readLitSmooth(d_outs[i], nPIs, piAlpha, tauFo, piPhaseAware, d_expFo, d_arr, d_slew, a, s);
+        readLitSmooth(d_outs[i], nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, d_expFo, d_arr, d_slew, a, s);
     }
     d_poArr[i] = a;
 }
@@ -388,7 +405,7 @@ __global__ void k_po_grad_init(
 
 __global__ void k_aux_loss_terms(
     int M, int nObjs, int nNodes, float lamArea, float lamFo, float fTh, float tauFo, float discLam,
-    const int * d_candCount, const int * d_candDeltaAnd, const int * d_foBase,
+    const int * d_candCount, const float * d_candDeltaArea, const int * d_foBase,
     const float * d_prob, const float * d_expFo,
     double * d_areaLoss, double * d_foLoss, double * d_discLoss) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -399,7 +416,7 @@ __global__ void k_aux_loss_terms(
         double ea = 0.0, sumP2 = 0.0;
         for (int k = 0; k < K; ++k) {
             double pk = static_cast<double>(d_prob[base + k]);
-            ea += pk * static_cast<double>(d_candDeltaAnd[base + k]);
+            ea += pk * static_cast<double>(d_candDeltaArea[base + k]);
             sumP2 += pk * pk;
         }
         atomicAdd(d_areaLoss, static_cast<double>(lamArea) * ea * invV0);
@@ -418,7 +435,7 @@ __global__ void k_aux_loss_terms(
 
 __global__ void k_bwd_level(
     int startId, int count, int nPIs,
-    float alpha, float beta, float tauFo, bool piPhaseAware,
+    float alpha, float beta, float tauFo, float fDrive, float wLow, bool piPhaseAware,
     const int * d_f0, const int * d_f1, const int * d_isRegionRoot,
     const int * d_candCount, const int * d_candWireLit, const int * d_candNumGates,
     const SubGate * d_candSubGates, const float * d_prob, const float * d_expFo,
@@ -432,7 +449,7 @@ __global__ void k_bwd_level(
     if (gA == 0.0f && gS == 0.0f) return;
 
     int m = d_isRegionRoot[v];
-    float ldV = softplusF(d_expFo[v] - 1.0f, tauFo);
+    float ldV = dualSlopeLoadSmoothF(d_expFo[v], tauFo, fDrive, wLow);
 
     if (m < 0) {
         if (gA == 0.0f) return; // ordinary gate output slew depends only on expFo[v], not on fanin slews
@@ -494,6 +511,7 @@ __global__ void k_bwd_level(
 __global__ void k_fanout_grad(
     int nPIs, int nObjs, int nNodes,
     float alpha, float piAlpha, float beta, float lamFo, float fTh, float tauFo,
+    float fDrive, float wLow,
     const int * d_isRegionRoot, const int * d_candCount, const int * d_candWireLit, const int * d_foBase,
     const float * d_prob, const float * d_expFo, const float * d_slewIn, const float * d_candRootInSlew,
     const float * d_gArr, const float * d_gSlew, const float * d_gPiNegArr, const float * d_gPiNegSlew,
@@ -504,7 +522,7 @@ __global__ void k_fanout_grad(
         return;
     }
     float ef = d_expFo[u];
-    float sig = sigmoidF(ef - 1.0f, tauFo);
+    float sig = dualSlopeLoadDerivF(ef, tauFo, fDrive, wLow);
     float rEx = 0.0f;
     if (lamFo > 0.0f) {
         float bU = fmaxf(static_cast<float>(d_foBase[u]), fTh);
@@ -540,7 +558,7 @@ __global__ void k_fanout_grad(
 __global__ void k_region_grad_and_adam(
     int M, int nNodes, float tauP, float lamArea, float discLam,
     float lr, float stepClip, int stepIdx, bool doUpdate,
-    const int * d_regionRoot, const int * d_candCount, const int * d_candDeltaAnd,
+    const int * d_regionRoot, const int * d_candCount, const float * d_candDeltaArea,
     const int * d_foDeltaOffset, const int * d_foDeltaNode, const int * d_foDeltaVal,
     const float * d_prob, const float * d_candArr, const float * d_candOutSlew,
     const float * d_gArr, const float * d_gSlew, const float * d_gFo,
@@ -570,7 +588,7 @@ __global__ void k_region_grad_and_adam(
                 g2 += static_cast<double>(d_gFo[d_foDeltaNode[e]]) * static_cast<double>(d_foDeltaVal[e]);
             }
         }
-        double g3 = static_cast<double>(lamArea) * static_cast<double>(d_candDeltaAnd[slot]) * invV0;
+        double g3 = static_cast<double>(lamArea) * static_cast<double>(d_candDeltaArea[slot]) * invV0;
         double g4 = -2.0 * static_cast<double>(discLam) * pk * invV0;
         gp[k] = g1 + g2 + g3 + g4;
         dotPG += pk * gp[k];
@@ -646,6 +664,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     int *d_foDeltaOffset = nullptr, *d_foDeltaNode = nullptr, *d_foDeltaVal = nullptr;
     int *d_discChoice = nullptr, *d_totalDeltaAnd = nullptr;
     SubGate * d_candSubGates = nullptr;
+    float *d_candDeltaArea = nullptr;
     float *d_logits = nullptr, *d_prob = nullptr, *d_adamM = nullptr, *d_adamV = nullptr, *d_gLogits = nullptr;
     float *d_expFo = nullptr, *d_arr = nullptr, *d_slew = nullptr, *d_slewIn = nullptr, *d_fwdW = nullptr;
     float *d_candArr = nullptr, *d_candOutSlew = nullptr, *d_candRootInSlew = nullptr, *d_candFwdW = nullptr;
@@ -670,6 +689,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     CHECK_CUDA(cudaMalloc(&d_discChoice, M * sizeof(int)));
     CHECK_CUDA(cudaMalloc(&d_totalDeltaAnd, sizeof(int)));
 
+    CHECK_CUDA(cudaMalloc(&d_candDeltaArea, MK * sizeof(float)));
     CHECK_CUDA(cudaMalloc(&d_logits, MK * sizeof(float)));
     CHECK_CUDA(cudaMalloc(&d_prob, MK * sizeof(float)));
     CHECK_CUDA(cudaMalloc(&d_adamM, MK * sizeof(float)));
@@ -701,6 +721,13 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     CHECK_CUDA(cudaMemcpy(d_isRegionRoot, prob.isRegionRoot.data(), nObjs * sizeof(int), cudaMemcpyHostToDevice));
     CHECK_CUDA(cudaMemcpy(d_candCount, prob.candCount.data(), M * sizeof(int), cudaMemcpyHostToDevice));
     CHECK_CUDA(cudaMemcpy(d_candDeltaAnd, prob.candDeltaAnd.data(), MK * sizeof(int), cudaMemcpyHostToDevice));
+    std::vector<float> hCandDeltaArea(MK, 0.0f);
+    if (static_cast<int>(prob.candDeltaArea.size()) == MK) {
+        hCandDeltaArea = prob.candDeltaArea;
+    } else {
+        for (int i = 0; i < MK; ++i) hCandDeltaArea[i] = static_cast<float>(prob.candDeltaAnd[i]);
+    }
+    CHECK_CUDA(cudaMemcpy(d_candDeltaArea, hCandDeltaArea.data(), MK * sizeof(float), cudaMemcpyHostToDevice));
     CHECK_CUDA(cudaMemcpy(d_candWireLit, prob.candWireLit.data(), MK * sizeof(int), cudaMemcpyHostToDevice));
     CHECK_CUDA(cudaMemcpy(d_candNumGates, prob.candNumGates.data(), MK * sizeof(int), cudaMemcpyHostToDevice));
     CHECK_CUDA(cudaMemcpy(d_candSubGates, prob.candSubGates.data(),
@@ -738,13 +765,16 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     const float lamFo = params.foIncLam;
     const float fTh = params.foIncTh;
     const float tauFo = params.gradTauFo;
+    const float fDrive = params.foDriveKnee;
+    const float wLow = params.foLowWeight;
     const float stepClip = params.gradStepClip;
     const float tauPFinal = params.gradTauPFinal;
     const bool useSgd = (params.gradOptim == "sgd");
     if (params.verbose >= 1) {
-        printf("rw4b-grad cfg: optim=%s lr=%.3f steps=%d lamArea=%.3f z0=%.2f tauPFinal=%.2f stepClip=%.2f tauFo=%.2f discLam=%.2f foIncLam=%.2f\n",
+        printf("rw4b-grad cfg: optim=%s lr=%.3f steps=%d lamArea=%.3f z0=%.2f tauPFinal=%.2f stepClip=%.2f tauFo=%.2f discLam=%.2f foIncLam=%.2f foKnee=%.2f foWLow=%.2f techAreaCal=%d etaCut=%.2f\n",
                params.gradOptim.c_str(), params.gradLr, params.gradSteps, lamArea, z0Val,
-               tauPFinal, stepClip, tauFo, params.discLam, lamFo);
+               tauPFinal, stepClip, tauFo, params.discLam, lamFo, fDrive, wLow,
+               params.techAreaCal ? 1 : 0, params.etaCut);
     }
 
     std::vector<float> hPoArr(nPOs, 0.0f);
@@ -821,14 +851,14 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             int cnt = lvOff[l + 1] - lvOff[l];
             if (cnt <= 0) continue;
             k_fwd_level<<<(cnt + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, gamma, gammaS, tauFo, piPhaseAware,
+                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, gamma, gammaS, tauFo, fDrive, wLow, piPhaseAware,
                 d_f0, d_f1, d_isRegionRoot, d_candCount, d_candWireLit, d_candNumGates,
                 d_candSubGates, d_prob, d_expFo, d_arr, d_slew, d_slewIn, d_fwdW,
                 d_candArr, d_candOutSlew, d_candRootInSlew, d_candFwdW);
         }
 
         k_extract_po_arr<<<(nPOs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-            nPOs, nPIs, piAlpha, tauFo, piPhaseAware, false, d_outs, d_expFo, d_arr, d_slew, d_poArr);
+            nPOs, nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, false, d_outs, d_expFo, d_arr, d_slew, d_poArr);
         CHECK_CUDA(cudaMemcpy(hPoArr.data(), d_poArr, nPOs * sizeof(float), cudaMemcpyDeviceToHost));
         float poMax = hPoArr[0];
         for (int i = 1; i < nPOs; ++i)
@@ -858,7 +888,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                 double ea = 0.0, sumP2 = 0.0;
                 for (int k = 0; k < K; ++k) {
                     double pk = static_cast<double>(hProbDet[base + k]);
-                    ea += pk * static_cast<double>(prob.candDeltaAnd[base + k]);
+                    ea += pk * static_cast<double>(hCandDeltaArea[base + k]);
                     sumP2 += pk * pk;
                 }
                 hLoss[2] += static_cast<double>(lamArea) * ea * invV0;
@@ -878,7 +908,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             int maxAux = std::max(M, nObjs);
             k_aux_loss_terms<<<(maxAux + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
                 M, nObjs, nNodes, lamArea, lamFo, fTh, tauFo, discLam,
-                d_candCount, d_candDeltaAnd, d_foBase, d_prob, d_expFo,
+                d_candCount, d_candDeltaArea, d_foBase, d_prob, d_expFo,
                 d_lossBuf + 2, d_lossBuf + 3, d_lossBuf + 4);
             CHECK_CUDA(cudaMemcpy(hLoss, d_lossBuf, 5 * sizeof(double), cudaMemcpyDeviceToHost));
         }
@@ -931,7 +961,8 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                         float gA = hGArrDet[v], gS = hGSlewDet[v];
                         if (gA == 0.0f && gS == 0.0f) continue;
                         int m = prob.isRegionRoot[v];
-                        float ldV = hSoftplusF(hExpFoDet[v] - 1.0f, tauFo);
+                        float ldV = wLow * hSoftplusF(hExpFoDet[v] - 1.0f, tauFo) +
+                                    (1.0f - wLow) * hSoftplusF(hExpFoDet[v] - fDrive, tauFo);
                         if (m < 0) {
                             if (gA == 0.0f) continue;
                             float wa0 = hFwdWDet[v * 2 + 0], ws0 = hFwdWDet[v * 2 + 1];
@@ -991,7 +1022,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                     int cnt = lvOff[l + 1] - lvOff[l];
                     if (cnt <= 0) continue;
                     k_bwd_level<<<(cnt + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                        lvOff[l], cnt, nPIs, alpha, beta, tauFo, piPhaseAware,
+                        lvOff[l], cnt, nPIs, alpha, beta, tauFo, fDrive, wLow, piPhaseAware,
                         d_f0, d_f1, d_isRegionRoot, d_candCount, d_candWireLit, d_candNumGates,
                         d_candSubGates, d_prob, d_expFo, d_fwdW, d_candFwdW,
                         d_gArr, d_gSlew, d_gPiNegArr, d_gPiNegSlew);
@@ -1002,7 +1033,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                 CHECK_CUDA(cudaMemset(d_gFo, 0, nObjs * sizeof(float)));
             } else {
                 k_fanout_grad<<<(nObjs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                    nPIs, nObjs, nNodes, alpha, piAlpha, beta, lamFo, fTh, tauFo,
+                    nPIs, nObjs, nNodes, alpha, piAlpha, beta, lamFo, fTh, tauFo, fDrive, wLow,
                     d_isRegionRoot, d_candCount, d_candWireLit, d_foBase, d_prob, d_expFo, d_slewIn, d_candRootInSlew,
                     d_gArr, d_gSlew, d_gPiNegArr, d_gPiNegSlew, d_gFo);
             }
@@ -1010,7 +1041,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             if (useSgd && doUpdate) {
                 k_region_grad_and_adam<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
                     M, nNodes, tauP, lamArea, discLam, params.gradLr, stepClip, stepIdx, false,
-                    d_regionRoot, d_candCount, d_candDeltaAnd, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
+                    d_regionRoot, d_candCount, d_candDeltaArea, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
                     d_prob, d_candArr, d_candOutSlew, d_gArr, d_gSlew, d_gFo,
                     d_logits, d_adamM, d_adamV, d_gLogits);
                 std::vector<float> hGradSgd(MK, 0.0f);
@@ -1042,7 +1073,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             } else {
                 k_region_grad_and_adam<<<(M + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
                     M, nNodes, tauP, lamArea, discLam, params.gradLr, stepClip, stepIdx, doUpdate,
-                    d_regionRoot, d_candCount, d_candDeltaAnd, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
+                    d_regionRoot, d_candCount, d_candDeltaArea, d_foDeltaOffset, d_foDeltaNode, d_foDeltaVal,
                     d_prob, d_candArr, d_candOutSlew, d_gArr, d_gSlew, d_gFo,
                     d_logits, d_adamM, d_adamV, d_gLogits);
             }
@@ -1100,12 +1131,17 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                     }
                 }
             }
+            auto dualLoadD = [&](double ef) -> double {
+                double wl = static_cast<double>(wLow);
+                return wl * softplusD(ef - 1.0, static_cast<double>(tauFo)) +
+                       (1.0 - wl) * softplusD(ef - static_cast<double>(fDrive), static_cast<double>(tauFo));
+            };
             auto readLitD = [&](int lit, double & aO, double & sO) {
                 int u = lit >> 1;
                 if (u == 0) { aO = 0.0; sO = 0.0; return; }
                 if (u <= nPIs) {
                     if (piPhaseAware && (lit & 1)) {
-                        double ld = softplusD(expFoD[u] - 1.0, kTauFo);
+                        double ld = dualLoadD(expFoD[u]);
                         aO = static_cast<double>(piAlpha) * ld;
                         sO = ld;
                     } else { aO = 0.0; sO = 0.0; }
@@ -1118,7 +1154,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             const auto & houts = *prob.outs;
             for (int l = 1; l <= maxLv; ++l) {
                 for (int v = lvOff[l]; v < lvOff[l + 1]; ++v) {
-                    double ldV = softplusD(expFoD[v] - 1.0, kTauFo);
+                    double ldV = dualLoadD(expFoD[v]);
                     int m = prob.isRegionRoot[v];
                     if (m < 0) {
                         double a0, s0, a1, s1;
@@ -1177,7 +1213,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                 int K = prob.candCount[m], base = m * kGradMaxK;
                 double ea = 0.0, sp2 = 0.0;
                 for (int k = 0; k < K; ++k) {
-                    ea += pD[base + k] * static_cast<double>(prob.candDeltaAnd[base + k]);
+                    ea += pD[base + k] * static_cast<double>(hCandDeltaArea[base + k]);
                     sp2 += pD[base + k] * pD[base + k];
                 }
                 areaL += static_cast<double>(lamArea) * ea * invV0;
@@ -1367,12 +1403,12 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             int cnt = lvOff[l + 1] - lvOff[l];
             if (cnt <= 0) continue;
             k_fwd_level_hard<<<(cnt + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, piPhaseAware,
+                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, fDrive, wLow, piPhaseAware,
                 d_f0, d_f1, d_isRegionRoot, d_discChoice, d_candWireLit, d_candNumGates,
                 d_candSubGates, d_expFo, d_arr, d_slew);
         }
         k_extract_po_arr<<<(nPOs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-            nPOs, nPIs, piAlpha, kTauFo, piPhaseAware, true, d_outs, d_expFo, d_arr, d_slew, d_poArr);
+            nPOs, nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, true, d_outs, d_expFo, d_arr, d_slew, d_poArr);
         CHECK_CUDA(cudaMemcpy(hPoArr.data(), d_poArr, nPOs * sizeof(float), cudaMemcpyDeviceToHost));
         float dHardNoop = hPoArr[0];
         for (int i = 1; i < nPOs; ++i)
@@ -1448,12 +1484,12 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             int cnt = lvOff[l + 1] - lvOff[l];
             if (cnt <= 0) continue;
             k_fwd_level_hard<<<(cnt + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, piPhaseAware,
+                lvOff[l], cnt, nPIs, alpha, piAlpha, beta, fDrive, wLow, piPhaseAware,
                 d_f0, d_f1, d_isRegionRoot, d_discChoice, d_candWireLit, d_candNumGates,
                 d_candSubGates, d_expFo, d_arr, d_slew);
         }
         k_extract_po_arr<<<(nPOs + kGradBlock - 1) / kGradBlock, kGradBlock>>>(
-            nPOs, nPIs, piAlpha, kTauFo, piPhaseAware, true, d_outs, d_expFo, d_arr, d_slew, d_poArr);
+            nPOs, nPIs, piAlpha, tauFo, fDrive, wLow, piPhaseAware, true, d_outs, d_expFo, d_arr, d_slew, d_poArr);
         CHECK_CUDA(cudaMemcpy(hPoArr.data(), d_poArr, nPOs * sizeof(float), cudaMemcpyDeviceToHost));
         float dHard = hPoArr[0];
         for (int i = 1; i < nPOs; ++i)
@@ -1524,7 +1560,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     // Free device buffers
     cudaFree(d_f0); cudaFree(d_f1); cudaFree(d_outs); cudaFree(d_foBase);
     cudaFree(d_regionRoot); cudaFree(d_isRegionRoot); cudaFree(d_candCount);
-    cudaFree(d_candDeltaAnd); cudaFree(d_candWireLit); cudaFree(d_candNumGates);
+    cudaFree(d_candDeltaAnd); cudaFree(d_candDeltaArea); cudaFree(d_candWireLit); cudaFree(d_candNumGates);
     cudaFree(d_candSubGates); cudaFree(d_foDeltaOffset); cudaFree(d_foDeltaNode); cudaFree(d_foDeltaVal);
     cudaFree(d_discChoice); cudaFree(d_totalDeltaAnd);
     cudaFree(d_logits); cudaFree(d_prob); cudaFree(d_adamM); cudaFree(d_adamV); cudaFree(d_gLogits);

@@ -105,8 +105,15 @@ def main() -> int:
     parser.add_argument("--run", required=True, type=Path)
     parser.add_argument("--gpuls", required=True, type=Path)
     parser.add_argument("--v3-jsonl", type=Path, default=V3_RESULTS_JSONL)
+    parser.add_argument("--grad-lam-area", type=float, default=2.0)
     parser.add_argument("--workers", type=int, default=16)
     args = parser.parse_args()
+
+    run_flags = (
+        f"-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 "
+        f"--grad-lam-area {args.grad_lam_area} --fo-drive-knee 4.0 --fo-low-weight 0.25 "
+        f"--rebuild-top-k 3 --rebuild-top-k-mode fallback -v 1"
+    )
 
     out_dir = args.run / "output"
     work_dir = args.run / "work"
@@ -137,7 +144,7 @@ def main() -> int:
         cid = c["cid"]
         safe = cid.replace("/", "__")
         out_aig = work_dir / "aigs" / "v4_step1" / f"{safe}.aig"
-        res = run_gpuls(args.gpuls, Path(c["aig"]), out_aig, V4_STEP1_FLAGS)
+        res = run_gpuls(args.gpuls, Path(c["aig"]), out_aig, run_flags)
         res["cid"] = cid
         res["out_aig"] = str(out_aig)
         v4_map[cid] = res

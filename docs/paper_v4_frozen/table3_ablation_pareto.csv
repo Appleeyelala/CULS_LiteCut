@@ -1,0 +1,13 @@
+Suite,Config,Delay_GM_pct,Delay_Med_pct,Area_GM_pct,ADP_GM_pct,opt_s,e2e_s,Notes
+ALL_161_DEDUP,stageB_menu_greedy,-18.68,-18.82,+6.65,-13.27,95.1,591.0,"Fixed Stage B menu, no gradient"
+ALL_161_DEDUP,stageB_v3_full,-21.57,-19.98,+6.63,-16.37,134.2,636.7,"Single-slope Path 2, top-k=1, lam=1.0"
+ALL_161_DEDUP,stageB_v4_tight (lam=2.0),-20.86,-20.53,+3.68,-17.96,88.5,589.5,"Dual-slope Path 2 + fallback top-k=3, tight-area Pareto"
+ALL_161_DEDUP,"stageB_v4 (locked, lam=1.0)",-23.59,-21.71,+5.96,-19.03,83.2,595.9,Locked default: dual-slope Path 2 + fallback top-k=3
+STD4,stageB_menu_greedy,-16.87,-18.24,+6.28,-11.66,69.3,504.9,"Fixed Stage B menu, no gradient"
+STD4,stageB_v3_full,-21.84,-20.34,+7.68,-15.83,104.2,548.7,"Single-slope Path 2, top-k=1, lam=1.0"
+STD4,stageB_v4_tight (lam=2.0),-23.41,-22.70,+5.43,-19.25,72.6,513.9,"Dual-slope Path 2 + fallback top-k=3, tight-area Pareto"
+STD4,"stageB_v4 (locked, lam=1.0)",-25.15,-23.74,+7.26,-19.72,66.9,520.1,Locked default: dual-slope Path 2 + fallback top-k=3
+EPFL,stageB_menu_greedy,-19.14,-20.53,+15.86,-6.31,15.9,72.8,"Fixed Stage B menu, no gradient"
+EPFL,stageB_v3_full,-25.98,-22.82,+24.40,-7.92,24.7,78.3,"Single-slope Path 2, top-k=1, lam=1.0"
+EPFL,stageB_v4_tight (lam=2.0),-21.11,-22.75,+12.95,-10.89,20.6,67.9,"Dual-slope Path 2 + fallback top-k=3, tight-area Pareto"
+EPFL,"stageB_v4 (locked, lam=1.0)",-25.42,-23.74,+23.45,-7.93,19.1,71.3,Locked default: dual-slope Path 2 + fallback top-k=3

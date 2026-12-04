@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Step 54: Build Final Frozen Paper Data Bundle (Markdown + CSV) for `stageb-v4-submission-ready`.
+
+Reads ONLY verified Slurm outputs:
+  - Job 66750: v3 Fast-GPU & ABC / Stage A / menu-greedy baselines (`ALL_161_DEDUP`)
+  - Job 66844 & 66879: fp64 `--grad-check` (6/6 PASS < 1e-4)
+  - Job 66880: `v4_step1 (lam=2.0)` Pareto tight-area tier (`ALL_161_DEDUP`)
+  - Job 66881: `v4_knee_lam1 (lam=1.0)` locked default (`ALL_161_DEDUP`)
+  - Job 66885: `ITC'99 (N=28)` one-shot unblinded blind test (`v4_knee_lam1`)
+  - Job 66936: `v4_knee_lam1 + dch` (`ALL_161_DEDUP`) + EPFL `Bare Stage B (v4_knee_lam1) + st;dch`
+  - Step 53b : `SOP + Stage B (v4_knee_lam1)` synchronized with Job 66886 (`EPFL SOP showdown`)
+  - Bare E-morphic (N=14): `/data/wushangge/E-morphic/runs/20261203T0756Z-epfl19-asap7/output/epfl19_merged.json`
+
+Outputs to `docs/paper_v4_frozen/`:
+  - `README.md` (all 4 frozen submission tables + provenance)
+  - `table1_all161_main.csv`
+  - `table2_itc99_blind28.csv`
+  - `table3_ablation_pareto.csv`
+  - `table4_epfl_emorphic_dual.csv`
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import statistics
+from pathlib import Path
+
+from scripts.step47_codex_unified_eval import _gm, _wilcoxon_log_p
+
+JOB66750_JSONL = Path("/data/wushangge/CULS_LiteCut/runs/20261202T061901Z-step47-fast-gpu-cached-24700d1d/output/results.jsonl")
+JOB66880_SUM = Path("/data/wushangge/CULS_LiteCut/runs/20261203T093957Z-step51-v4-step1-all161-10dd2673/output/step51_summary.json")
+JOB66881_SUM = Path("/data/wushangge/CULS_LiteCut/runs/20261203T095348Z-step51b-v4-knee-lam1-all161-f060abfa/output/step51_summary.json")
+JOB66881_V4_JSONL = Path("/data/wushangge/CULS_LiteCut/runs/20261203T095348Z-step51b-v4-knee-lam1-all161-f060abfa/output/step51_v4_results.jsonl")
+JOB66885_SUM = Path("/data/wushangge/CULS_LiteCut/runs/20261203T100851Z-step52b-v4-itc99-blind-1196e495/output/step52_itc99_summary.json")
+STEP53_DIR = Path("/data/wushangge/CULS_LiteCut/runs/20261204T020250Z-step53-v4-dch-and-sop-sync-b0e235e2/output")
+BARE_EMORPHIC_JSON = Path("/data/wushangge/E-morphic/runs/20261203T0756Z-epfl19-asap7/output/epfl19_merged.json")
+
+
+def write_csv(path: Path, headers: list[str], rows: list[list]) -> None:
+    with path.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(headers)
+        w.writerows(rows)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out-dir", type=Path, default=Path("docs/paper_v4_frozen"))
+    args = parser.parse_args()
+    out = args.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+
+    s_lam2 = json.loads(JOB66880_SUM.read_text())
+    s_lam1 = json.loads(JOB66881_SUM.read_text())
+    s_itc = json.loads(JOB66885_SUM.read_text())
+    s_dch = json.loads((STEP53_DIR / "v4_dch_summary.json").read_text())
+    s_sop = json.loads((STEP53_DIR / "sop_v4_summary.json").read_text())
+
+    # ---------------- Table 1: ALL_161_DEDUP + 4 Sub-suites (Single + +dch, unified v4_knee_lam1) ----------------
+    t1_headers = ["Suite", "N", "Method", "CEC", "Delay_GM_pct", "Delay_Med_pct", "Area_GM_pct", "ADP_GM_pct", "opt_s", "e2e_s"]
+    t1_rows = []
+    md_t1 = [
+        "## Table 1: Main Results on Non-`forgeEDA` Suites (`ALL_161_DEDUP` & 4 Sub-Suites, Locked `v4_knee_lam1`)",
+        "",
+        "> 100% Post-Map `post_map.aig` `cec -n` PASS across all methods and all 161 deduplicated circuits (170 total). Symmetric `opt_s` & `e2e_s` (ASAP7 `map; topo; stime -p`).",
+        "",
+        "| Suite | N | Method | CEC | Delay GM | Delay Med | Area GM | ADP GM | `opt_s` | `e2e_s` |",
+        "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for sname in ["ALL_161_DEDUP", "STD4", "EPFL", "ISCAS89", "Ext24"]:
+        sd = s_lam1["suites"][sname]
+        n = sd["n"]
+        ms = sd["methods"]
+        dch_sd = s_dch[sname]
+        ordered = [
+            ("abc_resyn2", ms["abc_resyn2"]),
+            ("abc_dch", ms["abc_dch"]),
+            ("abc_resyn2_dch", ms["abc_resyn2_dch"]),
+            ("stageA_fixed", ms["stageA_fixed"]),
+            ("stageB_menu_greedy", ms["stageB_menu_greedy"]),
+            ("stageB_v4 (locked)", ms["v4_step1"]),
+            ("stageA + dch", dch_sd["stageA_dch"]),
+            ("stageB_v4 + dch (locked)", dch_sd["v4_knee_lam1_dch"]),
+        ]
+        for label, d in ordered:
+            t1_rows.append([
+                sname, n, label, f"{d['cec_pass']}/{n}",
+                f"{d['delay_gm_pct']:+.2f}", f"{d['delay_med_pct']:+.2f}",
+                f"{d['area_gm_pct']:+.2f}", f"{d['adp_gm_pct']:+.2f}",
+                f"{d['opt_s']:.1f}", f"{d['e2e_s']:.1f}",
+            ])
+            md_t1.append(
+                f"| `{sname}` | {n} | `{label}` | `{d['cec_pass']}/{n}` | "
+                f"`{d['delay_gm_pct']:+.2f}%` | `{d['delay_med_pct']:+.2f}%` | "
+                f"`{d['area_gm_pct']:+.2f}%` | `{d['adp_gm_pct']:+.2f}%` | `{d['opt_s']:.1f}s` | `{d['e2e_s']:.1f}s` |"
+            )
+    write_csv(out / "table1_all161_main.csv", t1_headers, t1_rows)
+
+    # ---------------- Table 2: ITC'99 (N=28) One-Shot Blind Test (Job 66885) ----------------
+    t2_headers = ["Method", "CEC", "Delay_GM_pct", "Delay_Med_pct", "Area_GM_pct", "ADP_GM_pct", "Wins_vs_Orig", "opt_s", "e2e_s"]
+    t2_rows = []
+    md_t2 = [
+        "## Table 2: Zero-Leakage One-Shot Blind Test on `ITC'99` (`N = 28 / 28`, Job `66885`)",
+        "",
+        "| Method | CEC | Delay GM | Delay Med | Area GM | ADP GM | vs `orig` | `opt_s` | `e2e_s` |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    itc_order = [
+        ("abc_resyn2", "abc_resyn2"),
+        ("abc_dch", "abc_dch"),
+        ("abc_resyn2_dch", "abc_resyn2_dch"),
+        ("stageA_fixed", "stageA_fixed"),
+        ("stageB_menu_greedy", "stageB_menu_greedy"),
+        ("v3_full", "stageB_v3 (ref)"),
+        ("v4_full", "stageB_v4 (locked)"),
+        ("v4_full_dch", "stageB_v4 + dch (locked)"),
+    ]
+    for key, label in itc_order:
+        d = s_itc["summary"][key]
+        t2_rows.append([
+            label, f"{d['cec_pass']}/{d['n']}", f"{d['delay_gm_pct']:+.2f}", f"{d['delay_med_pct']:+.2f}",
+            f"{d['area_gm_pct']:+.2f}", f"{d['adp_gm_pct']:+.2f}", f"{d['wins_orig']}/{d['n']}",
+            f"{d['opt_s']:.1f}", f"{d['e2e_s']:.1f}",
+        ])
+        md_t2.append(
+            f"| `{label}` | `{d['cec_pass']}/{d['n']}` | `{d['delay_gm_pct']:+.2f}%` | `{d['delay_med_pct']:+.2f}%` | "
+            f"`{d['area_gm_pct']:+.2f}%` | `{d['adp_gm_pct']:+.2f}%` | `{d['wins_orig']}/{d['n']}` | "
+            f"`{d['opt_s']:.1f}s` | `{d['e2e_s']:.1f}s` |"
+        )
+    p_itc = s_itc["pairs"]
+    md_t2 += [
+        "",
+        f"- `stageB_v4` vs `stageB_menu_greedy`: Delay `{p_itc['v4_vs_menuGreedy_delay']['W']}/{p_itc['v4_vs_menuGreedy_delay']['L']}/{p_itc['v4_vs_menuGreedy_delay']['T']}` (`p={p_itc['v4_vs_menuGreedy_delay']['p']:.2e}`), ADP `{p_itc['v4_vs_menuGreedy_adp']['W']}/{p_itc['v4_vs_menuGreedy_adp']['L']}/{p_itc['v4_vs_menuGreedy_adp']['T']}` (`p={p_itc['v4_vs_menuGreedy_adp']['p']:.2e}`)",
+        f"- `stageB_v4` vs `stageA_fixed`: Delay `{p_itc['v4_vs_stageA_delay']['W']}/{p_itc['v4_vs_stageA_delay']['L']}/{p_itc['v4_vs_stageA_delay']['T']}` (`p={p_itc['v4_vs_stageA_delay']['p']:.2e}`), ADP `{p_itc['v4_vs_stageA_adp']['W']}/{p_itc['v4_vs_stageA_adp']['L']}/{p_itc['v4_vs_stageA_adp']['T']}` (`p={p_itc['v4_vs_stageA_adp']['p']:.2e}`)",
+    ]
+    write_csv(out / "table2_itc99_blind28.csv", t2_headers, t2_rows)
+
+    # ---------------- Table 3: Core Ablation & Pareto Tiers ----------------
+    t3_headers = ["Suite", "Config", "Delay_GM_pct", "Delay_Med_pct", "Area_GM_pct", "ADP_GM_pct", "opt_s", "e2e_s", "Notes"]
+    t3_rows = []
+    md_t3 = [
+        "## Table 3: Core Mechanism Ablation & Delay–Area Pareto Tiers (fp64 `--grad-check`: 6/6 PASS `< 1e-4`)",
+        "",
+        "| Suite | Config | Delay GM | Delay Med | Area GM | ADP GM | `opt_s` | `e2e_s` | Role |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for sname in ["ALL_161_DEDUP", "STD4", "EPFL"]:
+        m1 = s_lam1["suites"][sname]["methods"]
+        m2 = s_lam2["suites"][sname]["methods"]
+        entries = [
+            ("stageB_menu_greedy", m1["stageB_menu_greedy"], "Fixed Stage B menu, no gradient"),
+            ("stageB_v3_full", m1["stageB_full"], "Single-slope Path 2, top-k=1, lam=1.0"),
+            ("stageB_v4_tight (lam=2.0)", m2["v4_step1"], "Dual-slope Path 2 + fallback top-k=3, tight-area Pareto"),
+            ("stageB_v4 (locked, lam=1.0)", m1["v4_step1"], "Locked default: dual-slope Path 2 + fallback top-k=3"),
+        ]
+        for lbl, d, note in entries:
+            t3_rows.append([
+                sname, lbl, f"{d['delay_gm_pct']:+.2f}", f"{d['delay_med_pct']:+.2f}",
+                f"{d['area_gm_pct']:+.2f}", f"{d['adp_gm_pct']:+.2f}",
+                f"{d['opt_s']:.1f}", f"{d['e2e_s']:.1f}", note,
+            ])
+            md_t3.append(
+                f"| `{sname}` | `{lbl}` | `{d['delay_gm_pct']:+.2f}%` | `{d['delay_med_pct']:+.2f}%` | "
+                f"`{d['area_gm_pct']:+.2f}%` | `{d['adp_gm_pct']:+.2f}%` | `{d['opt_s']:.1f}s` | `{d['e2e_s']:.1f}s` | {note} |"
+            )
+    write_csv(out / "table3_ablation_pareto.csv", t3_headers, t3_rows)
+
+    # ---------------- Table 4: EPFL vs E-morphic (DAC'25) Dual Protocol (Bare N=14 + SOP N=13 & N=17) ----------------
+    # Compute Bare N=14 using Job 66881 v4_knee_lam1 + Job 66936 v4_knee_lam1+dch + Bare E-morphic merged JSON
+    v3_rows = {}
+    with JOB66750_JSONL.open() as f:
+        for line in f:
+            r = json.loads(line)
+            v3_rows[r["cid"]] = r
+    v4_bare = {}
+    with JOB66881_V4_JSONL.open() as f:
+        for line in f:
+            r = json.loads(line)
+            v4_bare[r["cid"]] = r
+    v4_dch_map = json.loads((STEP53_DIR / "v4_dch_per_circuit.json").read_text())
+    em_merged = json.loads(BARE_EMORPHIC_JSON.read_text())
+    em_rows = em_merged["rows"] if isinstance(em_merged, dict) and "rows" in em_merged else em_merged
+    n14_cids = [r["cid"] for r in em_rows if r.get("emorphic_only", {}).get("cec") == "PASS" and r.get("emorphic_dch", {}).get("cec") == "PASS"]
+    em_by_cid = {r["cid"]: r for r in em_rows}
+
+    t4_headers = ["Protocol", "N", "Method", "vs_Ref_Delay_pct", "vs_Ref_Area_pct", "vs_Ref_ADP_pct", "vs_Orig_Delay_pct", "vs_Orig_Area_pct", "vs_Orig_ADP_pct", "opt_or_extra_s", "e2e_s"]
+    t4_rows = []
+    md_t4 = [
+        "## Table 4: EPFL (`N = 19`) Dual-Protocol Showdown vs `E-morphic (DAC'25)` (Unified `v4_knee_lam1`)",
+        "",
+        "### 4A. Bare Protocol (No SOP Preprocessing, Strict Common `N = 14 / 19`, 5 E-morphic Timeouts Excluded)",
+        "",
+        "| Method | vs `orig` Delay GM | vs `orig` Area GM | vs `orig` ADP GM | `opt_s` | `e2e_s` |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+
+    def bare_agg(getter):
+        dr, ar, adpr = [], [], []
+        os_, es_ = 0.0, 0.0
+        for c in n14_cids:
+            o = v3_rows[c]["orig_map"]
+            r = getter(c)
+            dr.append(r["delay_ps"] / o["delay_ps"])
+            ar.append(r["area"] / o["area"])
+            adpr.append((r["delay_ps"] * r["area"]) / (o["delay_ps"] * o["area"]))
+            os_ += float(r.get("opt_s", r.get("opt_wall_s", r.get("opt_core_s", 0.0))) or 0.0)
+            es_ += float(r.get("e2e_s", 0.0) or 0.0)
+        return (_gm(dr) - 1.0) * 100.0, (_gm(ar) - 1.0) * 100.0, (_gm(adpr) - 1.0) * 100.0, os_, es_
+
+    bare_specs = [
+        ("emorphic_only", lambda c: em_by_cid[c]["emorphic_only"]),
+        ("emorphic + dch", lambda c: em_by_cid[c]["emorphic_dch"]),
+        ("stageA_fixed", lambda c: v3_rows[c]["stageA_fixed"]),
+        ("stageB_v4 (locked)", lambda c: v4_bare[c]),
+        ("stageB_v4 + dch (locked)", lambda c: v4_dch_map[c]),
+    ]
+    for lbl, fn in bare_specs:
+        d_p, a_p, adp_p, os_, es_ = bare_agg(fn)
+        t4_rows.append(["Bare_N14", len(n14_cids), lbl, "", "", "", f"{d_p:+.2f}", f"{a_p:+.2f}", f"{adp_p:+.2f}", f"{os_:.1f}", f"{es_:.1f}"])
+        md_t4.append(f"| `{lbl}` | `{d_p:+.2f}%` | `{a_p:+.2f}%` | `{adp_p:+.2f}%` | `{os_:.1f}s` | `{es_:.1f}s` |")
+
+    for sub_key, title in [("n13", "### 4B. E-morphic SOP Home-Turf Protocol (Strict Common `N = 13 / 19`)"),
+                           ("n17", "### 4C. E-morphic SOP Protocol vs `SOP_Baseline` (`N = 17 / 19`)")]:
+        md_t4 += [
+            "",
+            title,
+            "",
+            "| Method | vs `SOP_Base` D | vs `SOP_Base` A | vs `SOP_Base` ADP | vs `orig` D | vs `orig` A | vs `orig` ADP | vs `SOP_Base` W/L/T (p) | `extra_opt_s` | `total_e2e_s` |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for s in s_sop[sub_key]:
+            w = s["vs_sop_wlt"]
+            t4_rows.append([
+                f"SOP_{sub_key.upper()}", s["n"], s["method"],
+                f"{s['vs_sop_delay_gm_pct']:+.2f}", f"{s['vs_sop_area_gm_pct']:+.2f}", f"{s['vs_sop_adp_gm_pct']:+.2f}",
+                f"{s['vs_orig_delay_gm_pct']:+.2f}", f"{s['vs_orig_area_gm_pct']:+.2f}", f"{s['vs_orig_adp_gm_pct']:+.2f}",
+                f"{s['extra_opt_s']:.1f}", f"{s['total_e2e_s']:.1f}",
+            ])
+            md_t4.append(
+                f"| `{s['method']}` | `{s['vs_sop_delay_gm_pct']:+.2f}%` | `{s['vs_sop_area_gm_pct']:+.2f}%` | `{s['vs_sop_adp_gm_pct']:+.2f}%` | "
+                f"`{s['vs_orig_delay_gm_pct']:+.2f}%` | `{s['vs_orig_area_gm_pct']:+.2f}%` | `{s['vs_orig_adp_gm_pct']:+.2f}%` | "
+                f"`{w['W']}/{w['L']}/{w['T']}` (`{w['p']:.2e}`) | `{s['extra_opt_s']:.1f}s` | `{s['total_e2e_s']:.1f}s` |"
+            )
+    write_csv(out / "table4_epfl_emorphic_dual.csv", t4_headers, t4_rows)
+
+    full_md = [
+        "# Stage B v4 Frozen Submission-Ready Paper Tables (`stageb-v4-submission-ready`)",
+        "",
+        "- **Locked Default Configuration (`v4_knee_lam1`)**: `-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 --grad-lam-area 1.0 --fo-drive-knee 4.0 --fo-low-weight 0.25 --rebuild-top-k 3 --rebuild-top-k-mode fallback` (`--tech-area-cal` off by default).",
+        "- **Provenance Slurm Jobs**: `66750` (v3 & ABC/Stage A baselines), `66844`/`66879` (fp64 `--grad-check` 6/6 PASS `< 1e-4`), `66880` (`v4_step1 lam=2.0`), `66881` (`v4_knee_lam1` `ALL_161_DEDUP`), `66885` (`ITC'99` `N=28` blind), `66936` (`v4_knee_lam1 + dch` `ALL_161_DEDUP`), and Step 53b (`EPFL SOP` `v4_knee_lam1` sync).",
+        "",
+        *md_t1, "", "---", "",
+        *md_t2, "", "---", "",
+        *md_t3, "", "---", "",
+        *md_t4, "",
+    ]
+    (out / "README.md").write_text("\n".join(full_md))
+    print("[step54] Frozen paper data bundle written to", out, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

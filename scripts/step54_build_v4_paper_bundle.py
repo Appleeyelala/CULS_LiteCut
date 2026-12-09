@@ -34,7 +34,7 @@ JOB66881_SUM = Path("/data/wushangge/CULS_LiteCut/runs/20261203T095348Z-step51b-
 JOB66881_V4_JSONL = Path("/data/wushangge/CULS_LiteCut/runs/20261203T095348Z-step51b-v4-knee-lam1-all161-f060abfa/output/step51_v4_results.jsonl")
 JOB66885_SUM = Path("/data/wushangge/CULS_LiteCut/runs/20261203T100851Z-step52b-v4-itc99-blind-1196e495/output/step52_itc99_summary.json")
 STEP53_DIR = Path("/data/wushangge/CULS_LiteCut/runs/20261204T020250Z-step53-v4-dch-and-sop-sync-b0e235e2/output")
-BARE_EMORPHIC_JSON = Path("/data/wushangge/E-morphic/runs/20261203T0756Z-epfl19-asap7/output/epfl19_merged.json")
+BARE_EMORPHIC_JSON = Path("/data/wushangge/CULS_LiteCut/assets/emorphic_ref/epfl19_merged.json")
 
 
 def write_csv(path: Path, headers: list[str], rows: list[list]) -> None:

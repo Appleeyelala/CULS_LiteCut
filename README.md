@@ -1,36 +1,40 @@
-# CULS LiteCut 研究工作区
+# CULS_LiteCut — Stage B v4 (Submission-Ready)
 
-当前工作分支为 `work/4b-review-opt`，聚焦于 **基于 GPU 加速的全局可微时序代理与跨 MFFC 联合梯度 AIG Rewrite 优化（Stage A / Stage B）**。
+GPU-accelerated global differentiable timing-aware AIG rewriting (`Stage B v4`, locked default `v4_knee_lam1`) with dual-slope Path 2 fanout-load coupling, post-rebuild monotonicity guard, and fallback-only discrete shortlist selection.
 
-## 核心文档与最新进展
+## Frozen Paper Results & Core Docs
 
-- **GPU 联合梯度优化设计（Stage A & Stage B）**：[docs/stage_b_gpu.md](docs/stage_b_gpu.md)
-- **Codex 审计修复后统一口径论文终表（非 `forgeEDA` 177 电路 × 11 方法，单一脚本自动生成）**：[docs/StageB_统一口径论文终表_非forgeEDA.md](docs/StageB_统一口径论文终表_非forgeEDA.md)
-- **历史全 5 套件（含 `forgeEDA`）评测汇总**：[docs/StageB_全五数据集对比与论文选集分析.md](docs/StageB_全五数据集对比与论文选集分析.md)
-- **P0/P1 修复与收口执行记录（Phase 0–6 & Route A）**：[docs/StageB_下轮执行计划_P0P1修复与重评测.md](docs/StageB_下轮执行计划_P0P1修复与重评测.md)
-- **Phase 3 根因诊断与后续决策方案**：[docs/Phase3决策_Path2根因诊断与下轮方案.md](docs/Phase3决策_Path2根因诊断与下轮方案.md)
-- **代理对齐逐轮诊断分支**：`diag/proxy-vs-real`（含 `docs/StageB_代理对齐诊断报告.md` 与 890 电路逐轮分析图）
-- **历史阶段归档**：
-  - AIG 层 level 加权探索：[analysis/level_weighted/](analysis/level_weighted/)
-  - 早期 CPU 联合优化证据：[analysis/paper_joint_evidence/README.md](analysis/paper_joint_evidence/README.md)
+- **Frozen Submission Tables (Markdown + 4 CSVs, unified `v4_knee_lam1`)**: [docs/paper_v4_frozen/README.md](docs/paper_v4_frozen/README.md)
+  - Table 1 (`ALL_161_DEDUP` & 4 sub-suites, single + `+dch`): [table1_all161_main.csv](docs/paper_v4_frozen/table1_all161_main.csv)
+  - Table 2 (`ITC'99` N=28 zero-leakage one-shot blind test): [table2_itc99_blind28.csv](docs/paper_v4_frozen/table2_itc99_blind28.csv)
+  - Table 3 (Core ablation & Delay–Area Pareto tiers, fp64 `--grad-check` 6/6 PASS `<1e-4`): [table3_ablation_pareto.csv](docs/paper_v4_frozen/table3_ablation_pareto.csv)
+  - Table 4 (`EPFL` vs `E-morphic (DAC'25)` dual-protocol showdown): [table4_epfl_emorphic_dual.csv](docs/paper_v4_frozen/table4_epfl_emorphic_dual.csv)
+- **Algorithm Design & GPU Implementation**: [docs/stage_b_gpu.md](docs/stage_b_gpu.md)
+- **Delay–Area Pareto Curve**: [docs/figures/step48/pareto_delay_area.png](docs/figures/step48/pareto_delay_area.png)
+- **v3 Unified Baseline Tables (Reference)**: [docs/StageB_统一口径论文终表_非forgeEDA.md](docs/StageB_统一口径论文终表_非forgeEDA.md)
+- **Background & Operations**: [WORK_HISTORY.md](docs/WORK_HISTORY.md) · [PROJECT_MAP.md](docs/PROJECT_MAP.md) · [KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) · [OPERATIONS.md](docs/OPERATIONS.md)
 
-## 目录说明
+## Locked Default Configuration (`v4_knee_lam1`)
 
-| 目录 / 文件 | 内容 |
+```bash
+rw4b -r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 \
+     --grad-lam-area 1.0 --fo-drive-knee 4.0 --fo-low-weight 0.25 \
+     --rebuild-top-k 3 --rebuild-top-k-mode fallback
+```
+
+## Repository Layout
+
+| Path | Description |
 |---|---|
-| `projects/CULS/` | GPU AIG Rewrite 核心实现（含 `rw4b.cu`、`rw4b_grad.cu`、Stage A / Stage B 求解器与确定性/梯度检验开关） |
-| `docs/` | 设计文档、评测报告、执行计划与背景说明（`WORK_HISTORY.md`、`PROJECT_MAP.md`、`KNOWN_LIMITATIONS.md`、`OPERATIONS.md`） |
-| `scripts/` | 运行目录准备（`prepare_run.py`）、评测驱动（含 Phase 0–5 全量评测脚本）与基线校验（`verify_import.py`） |
-| `global_timing/`、`tests/` | Python 辅助分析模块与单元测试 |
-| `third_party/abc/`、`legacy/`、`history/`、`framework/` | 干净 ABC 基线及历史参考源码 |
-| `evidence/`、`provenance/` | 初始 Gate1–Gate3F 历史小证据与文件哈希溯源（只读保留） |
-| `config/`、`benchmark905_manifest.json` | 工作区路径/资源配置与全量电路清单 |
-| `open-sourceDataset/` | 5 套件 905 个 AIG/AAG 电路数据集（Git 忽略） |
+| `projects/culs/` | GPU AIG Rewrite C++/CUDA core (`rw4b.cu`, `rw4b_grad.cu`, `asap7_npn_area.inc`, CLI) |
+| `global_timing/` | Unified ABC Liberty (`ASAP7`) timing parser and post-map `cec -n` evaluator |
+| `scripts/` | Immutable run staging (`prepare_run.py`) and final v4 evaluation & table generation pipeline (`step47`–`step54`, `calibrate_asap7_npn_area.py`) |
+| `docs/paper_v4_frozen/` | Frozen paper tables (Markdown + CSV) generated directly from Slurm outputs |
+| `tests/` | Unit tests |
+| `evidence/`, `provenance/` | Reviewed historical baseline evidence and provenance hashes (read-only) |
+| `third_party/`, `config/` | Clean ABC reference source and workspace config |
 
-## 运行与管理规范
+## Workspace & Slurm Rules
 
-- **源码工作区**：`/home/wushangge/CULS_LiteCut`
-- **数据与运行根目录**：`/data/wushangge/CULS_LiteCut`（编译、大规模导出、实验和输出均须通过 `scripts/prepare_run.py` 在 `/data` 下独立运行目录通过 Slurm 执行，详见 [docs/OPERATIONS.md](docs/OPERATIONS.md) 与 [AGENTS.md](AGENTS.md)）。
-- **版本边界**：旧锁版 `stageb-v1-locked`（`e75624e1`）为 P0/P1 修复前基线；修复后主版本在 `work/4b-review-opt` 上以独立新 tag 标记，两套结果不混列。
-- **盲测集红线**：外部 24 电路盲测集（`panel.json`）仅用于方法与参数完全冻结后的最终一次性验证，开发与调参阶段严禁读取或统计。
-- **基础背景文档**：[已有科研工作整理](docs/WORK_HISTORY.md) · [代码职责与数据流](docs/PROJECT_MAP.md) · [结论边界与已知问题](docs/KNOWN_LIMITATIONS.md)
+- Source repository: `/home/wushangge/CULS_LiteCut`
+- Data & execution root: `/data/wushangge/CULS_LiteCut` (all builds, benchmarks, and experiments run in `/data` snapshots staged via `scripts/prepare_run.py` under Slurm; see [AGENTS.md](AGENTS.md)).

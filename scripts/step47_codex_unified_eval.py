@@ -45,9 +45,51 @@ from pathlib import Path
 from scipy.stats import wilcoxon
 
 from global_timing.evaluation import cec_passed, parse_timing
-from scripts.step4_fanout_pilot import ABC_EVAL, LIB_ASAP7
-from scripts.step5_longchain_panel import DS_ROOT
-from scripts.step19_stageb_foinc_panel import _run_gpuls_diag
+
+ABC_EVAL = Path("/data/wushangge/CULS_LiteCut/runs/20261111T173355Z-acyclic-replay-tool-build-64cf764e/build/framework_tools/abc/abc")
+LIB_ASAP7 = Path("/data/wushangge/CULS_LiteCut/assets/libraries/asap7.lib")
+DS_ROOT = Path("/data/wushangge/CULS_LiteCut/assets/inputs/paper_audit_905")
+
+TOTAL_RE = re.compile(
+    r"rw4b SUMMARY: ands=(\d+) level=(\d+) applied=(\d+) \| total=([0-9.]+)ms "
+    r"\(gpu_timing=([0-9.]+)ms gpu_enum=([0-9.]+)ms gpu_eval=([0-9.]+)ms cpu_sel_rebuild=([0-9.]+)ms\)"
+)
+GRAD_ROUND_RE = re.compile(
+    r"rw4b-grad round (\d+): M=(\d+) applied=(\d+)\(raw=(\d+)\)(?: z0=([0-9.]+))? theta=([0-9.-]+) avgMaxP=([0-9.]+) "
+    r"loss=([0-9.eE+-]+)->([0-9.eE+-]+) discD=([0-9.]+)\(D0=([0-9.]+)\) dAND=([0-9-]+) grad=([0-9.]+)ms disc=([0-9.]+)ms"
+    r"(?: crit=(\d+) nc=(\d+))?"
+)
+
+
+def _run_gpuls_diag(gpuls_bin: Path, in_aig: Path, out_aig: Path, flags: str, timeout_s: int = 180) -> dict:
+    cmd = f"read {in_aig}; rw4b {flags}; write {out_aig}"
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            [str(gpuls_bin), "-c", cmd],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout_s, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "TIMEOUT", "wall_s": time.perf_counter() - t0, "rounds": []}
+    wall_s = time.perf_counter() - t0
+    out = proc.stdout or ""
+    if proc.returncode != 0 or not out_aig.exists() or "not recognized" in out:
+        return {"status": f"ERROR_RC_{proc.returncode}", "wall_s": wall_s, "error_tail": out[-400:], "rounds": []}
+    info: dict = {"status": "OK", "wall_s": wall_s, "rounds": []}
+    m = TOTAL_RE.search(out)
+    if m:
+        info.update({"ands": int(m.group(1)), "level": int(m.group(2)), "applied": int(m.group(3)), "rw4b_total_s": float(m.group(4)) / 1000.0})
+    for rm in GRAD_ROUND_RE.finditer(out):
+        info["rounds"].append({
+            "round": int(rm.group(1)), "M": int(rm.group(2)), "applied": int(rm.group(3)), "raw": int(rm.group(4)),
+            "z0": float(rm.group(5)) if rm.group(5) is not None else -1.0, "theta": float(rm.group(6)),
+            "avgMaxP": float(rm.group(7)), "initLoss": float(rm.group(8)), "finalLoss": float(rm.group(9)),
+            "discD": float(rm.group(10)), "D0": float(rm.group(11)), "dAND": int(rm.group(12)),
+            "grad_ms": float(rm.group(13)), "disc_ms": float(rm.group(14)),
+            "crit": int(rm.group(15)) if rm.group(15) is not None else -1,
+            "nc": int(rm.group(16)) if rm.group(16) is not None else -1,
+        })
+    return info
 
 RLO_ROOT = Path("/data/wushangge/CULS_LiteCut/assets/inputs/rlo_benchmark")
 BLIND_PANEL_JSON = Path(

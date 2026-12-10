@@ -286,7 +286,16 @@ def run_gpu_sop(out_dir: Path, work_dir: Path, gpuls: Path, bare_sop_json: Path 
             ar_orig = [a / o for a, o in zip(as_, orig_a)]
             adp_orig = [x * y for x, y in zip(dr_orig, ar_orig)]
             ps = pair_stats(dr_sop, [1.0] * len(sub_rows))
-            extra_s = sum(float(getter(r).get("extra_opt_s", getter(r).get("opt_s", 0.0)) or 0.0) for r in sub_rows)
+            extra_s = sum(
+                float(
+                    getter(r).get("extra_opt_s")
+                    or getter(r).get("opt_s")
+                    or getter(r).get("opt_wall_s")
+                    or getter(r).get("opt_core_s")
+                    or 0.0
+                )
+                for r in sub_rows
+            )
             e2e_s = sum(float(getter(r).get("total_e2e_s", getter(r).get("e2e_s", 0.0)) or 0.0) for r in sub_rows)
             out.append({
                 "method": name, "n": len(sub_rows),

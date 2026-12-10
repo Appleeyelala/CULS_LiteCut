@@ -936,7 +936,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                     int u = lit >> 1;
                     if (u <= 0) return;
                     if (u <= nPIs) {
-                        if (!piPhaseAware || (lit & 1)) {
+                        if (piPhaseAware && (lit & 1)) {
                             hGPiNegArrDet[u] += ga;
                             hGPiNegSlewDet[u] += gs;
                         }
@@ -1222,7 +1222,7 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
             if (lamFo > 0.0f) {
                 for (int u = 1; u < nObjs; ++u) {
                     double bU = std::max(static_cast<double>(prob.foBase[u]), static_cast<double>(fTh));
-                    double sp = softplusD(expFoD[u] - bU, kTauFo);
+                    double sp = softplusD(expFoD[u] - bU, static_cast<double>(tauFo));
                     foL += static_cast<double>(lamFo) * sp * invV0;
                 }
             }

@@ -145,12 +145,13 @@ def main() -> int:
             rec = results[tag][cid]
             abc_opt_s = float(mres.get("opt_core_s") or 0.0)
             abc_e2e_s = float(mres.get("e2e_abc_s") or 0.0)
+            gpu_wall_s = float(rec.get("opt_wall_s", 0.0))
             rec.update({
                 "delay_ps": mres.get("delay_ps"),
                 "area": mres.get("area"),
                 "cec": mres.get("cec", "ERROR"),
-                "opt_wall_s": rec.get("opt_wall_s", 0.0) + abc_opt_s,
-                "e2e_s": rec.get("opt_wall_s", 0.0) + abc_e2e_s,
+                "opt_wall_s": gpu_wall_s + abc_opt_s,
+                "e2e_s": gpu_wall_s + abc_e2e_s,
             })
     print(f"[step52] ABC map+post-map-CEC done in {time.perf_counter() - t_map:.1f}s", flush=True)
 

@@ -14,7 +14,7 @@ static constexpr int kGradMaxSubGates = 12; // max internal new AND gates in a 4
 //   src0, src1:
 //     >= 0 : external AIG literal (nodeId << 1) | compl
 //     <  0 : previous internal micro-gate index p = -1 - src (0 <= p < g)
-//   load: fixed internal load max(0, eFo[g] - 1) for non-root gates (ignored for root gate g == nGates - 1)
+//   load: fixed internal dual-slope hard load for non-root gates (ignored for root gate g == nGates - 1)
 struct SubGate {
     int src0;
     int src1;

@@ -167,14 +167,15 @@ def main() -> int:
             rec = v4_map[cid] if tag == "v4_step1" else v4_epfl_dch[cid]
             abc_opt_s = float(mres.get("opt_core_s") or 0.0)
             abc_e2e_s = float(mres.get("e2e_abc_s") or 0.0)
+            gpu_wall_s = float(rec.get("opt_wall_s", 0.0))
             rec.update({
                 "delay_ps": mres.get("delay_ps"),
                 "area": mres.get("area"),
                 "cec": mres.get("cec", "ERROR"),
                 "abc_opt_s": abc_opt_s,
                 "abc_e2e_s": abc_e2e_s,
-                "opt_wall_s": rec.get("opt_wall_s", 0.0) + abc_opt_s,
-                "e2e_s": rec.get("opt_wall_s", 0.0) + abc_e2e_s,
+                "opt_wall_s": gpu_wall_s + abc_opt_s,
+                "e2e_s": gpu_wall_s + abc_e2e_s,
             })
             done += 1
             if done % 50 == 0 or done == len(map_jobs):

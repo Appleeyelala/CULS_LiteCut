@@ -225,8 +225,8 @@ $$\frac{\partial \mathcal{L}}{\partial z_{m,k}} = \frac{p_{m,k}}{\tau_p}\left(g_
 2. **严禁跨目标平均梯度强行拉平（吸取 Stage A P0-3 教训）**：**不做**“在 $t=1$ 用全图平均时序梯度幅值去缩放面积权重”的预条件操作——因为大电路中多数区域不在最慢路径上，按均值拉平会人为放大时序权重数十倍、重新引发严重面积膨胀。时序与面积的平衡直接由已对齐物理意义的 ADP 无量纲系数（$t_1+t_2 = w = 2.0,\; \lambda_{\text{area}} = 1.0$）决定。
 3. **Adam 自适应步长 + 单步硬限幅**：采用每个参数独立的轻量 Adam 更新 $z_{m,k}$（默认 `--lr 0.20`），并对单步更新量施加硬裁剪 $|\Delta z_{m,k}| \le \delta_{\max}$（默认 `--step-clip 0.35`），防止个别极端高敏感度区域单步跳变锁死。
 4. **GPU 多置信度阈值离散寻优、后重建真图单调守卫与 `fallback-only` 重排**：
-   * 内层 $T$ 步结束后，令各区域首选候选为 $k^*_m = \arg\max_k p_{m,k}$。
-   * 在 GPU 上对 **8 个置信度阈值** $\theta \in \{0.35,\; 0.50,\; 0.65,\; 0.75,\; 0.85,\; 0.92,\; 0.96,\; 0.985\}$ 依次执行实时扇出尖峰守卫（`guardCb`）与精确硬 $\max$ 离散前向评估（当 $p_{m,k^*_m} < \theta$ 时该区域置回 $k=0$ `no-op`），计算离散代理分 $\Delta\text{ADP}_{\text{disc}}(\theta) = w \cdot \frac{D_{\text{disc}}(\theta) - D_0}{D_0} + \frac{\Delta\text{AND}(\theta)}{|V_0|}$，保留按虚拟分排序的最多前 $K_{\text{top}} = 3$ 个互异离散方案（`--rebuild-top-k 3`）。
+   * 内层 $T$ 步结束后，对每个活跃区域在**非 `no-op` 候选（$k \ge 1$）**中选取概率最高者 $k^*_m = \arg\max_{k \ge 1} p_{m,k}$。
+   * 在 GPU 上对 **8 个置信度阈值** $\theta \in \{0.35,\; 0.50,\; 0.65,\; 0.75,\; 0.85,\; 0.92,\; 0.96,\; 0.985\}$ 依次执行实时扇出尖峰守卫（`guardCb`）与精确硬 $\max$ 离散前向评估（当 $p_{m,k^*_m} \ge \theta$ 时采用 $k^*_m$，否则该区域置回 $k=0$ `no-op`），计算离散代理分 $\Delta\text{ADP}_{\text{disc}}(\theta) = w \cdot \frac{D_{\text{disc}}(\theta) - D_0}{D_0} + \frac{\Delta\text{AND}(\theta)}{|V_0|}$，保留按虚拟分排序的最多前 $K_{\text{top}} = 3$ 个互异离散方案（`--rebuild-top-k 3`）。
    * **后重建真图单调守卫 + `fallback-only` 提交（`--rebuild-top-k-mode fallback`）**：对候选方案按排名依次执行实际 `StrashRebuild (--fo-cap 0)`（完成跨区 strash 合并与死锥清理），并在**真实重建后的 AIG** 上重算 `rebuiltDelay`（双斜率硬前向 `computeHostHardDelay`）与真实净门数变化 $\Delta\text{AND}_{\text{real}}$。若第 1 名方案通过延迟单调守卫（`rebuiltDelay <= D_0 + tol`）且真实分 `< -1e-7`，则立即提交；仅当第 1 名在真图上越界或劣于 `no-op` 时才依次用第 2、3 名兜底；若全部不可行则触发 `REBUILD_REVERT` 安全早停。
 
 ---

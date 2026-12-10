@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import statistics
 from pathlib import Path
@@ -106,21 +107,32 @@ def main() -> int:
     sop_rows = json.loads(SOP_SHOWDOWN_JSON.read_text())
 
     cids_all = sorted(v4_lam1.keys())
+    # True input SHA-256 deduplication across all suites (removes 9 EPFL<->ACE + 2 EPFL<->Ext24 overlaps -> N=159)
+    seen_sha: set[str] = set()
+    cids_unique_159: list[str] = []
+    # Prefer STD4/EPFL/ISCAS89 before Ext24 so EPFL keeps canonical adder/cavlc
+    suite_prio = {"ACE": 0, "OpenABC": 1, "iwls2022": 2, "iwls2024": 3, "EPFL": 4, "iscas89": 5, "Ext24": 6}
+    for c in sorted(cids_all, key=lambda x: (suite_prio.get(v3_rows[x]["suite"], 9), x)):
+        sha = hashlib.sha256(Path(v3_rows[c]["aig"]).read_bytes()).hexdigest()
+        if sha not in seen_sha:
+            seen_sha.add(sha)
+            cids_unique_159.append(c)
+
     suite_cids = {
-        "ALL_161_DEDUP": [c for c in cids_all if not v3_rows[c].get("dup_of_ace", False)],
+        "ALL_159_UNIQUE": cids_unique_159,
         "STD4": [c for c in cids_all if v3_rows[c]["suite"] in ("ACE", "OpenABC", "iwls2022", "iwls2024")],
         "EPFL": [c for c in cids_all if v3_rows[c]["suite"] == "EPFL"],
         "ISCAS89": [c for c in cids_all if v3_rows[c]["suite"] == "iscas89"],
         "Ext24": [c for c in cids_all if v3_rows[c]["suite"] == "Ext24"],
     }
 
-    # ---------------- Table 1: ALL_161_DEDUP + 4 Sub-suites (Single + +dch, unified v4_knee_lam1) ----------------
+    # ---------------- Table 1: ALL_159_UNIQUE + 4 Sub-suites (Single + +dch, unified v4_knee_lam1) ----------------
     t1_headers = ["Suite", "N", "Method", "CEC", "Delay_GM_pct", "Delay_Med_pct", "Area_GM_pct", "ADP_GM_pct", "opt_core_s", "e2e_s"]
     t1_rows = []
     md_t1 = [
-        "## Table 1: Main Results on Non-`forgeEDA` Suites (`ALL_161_DEDUP` & 4 Sub-Suites, Locked `v4_knee_lam1`)",
+        "## Table 1: Main Results on Non-`forgeEDA` Suites (`ALL_159_UNIQUE` & 4 Native Sub-Suites, Locked `v4_knee_lam1`)",
         "",
-        "> 100% Post-Map `post_map.aig` `cec -n` PASS across all methods and all 161 deduplicated circuits (170 total). `opt_core_s` is strictly symmetric pure optimization algorithm time (`rw4b SUMMARY total` [+ `dch_s`] vs ABC in-session flow `opt_core_s`); `e2e_s` is full end-to-end time including CLI startup, I/O, and ASAP7 `map; topo; stime -p`.",
+        "> 100% Post-Map `post_map.aig` `cec -n` PASS across all 8 optimization methods and all 159 SHA-256 unique AIGs (170 total records across native sub-suites; 9 `EPFL<->ACE` and 2 `EPFL<->Ext24` [`adder`, `cavlc`] cross-suite overlaps deduplicated in `ALL_159_UNIQUE`). `opt_core_s` reports optimization-phase time (`rw4b SUMMARY total` [+ `dch_s`] vs ABC in-session flow `opt_core_s`); `e2e_s` reports synthesis-to-mapped-timing time (GPU full CLI + ABC mapping session vs ABC `read_lib`-to-`stime` session, excluding ABC startup / trailing `write_aiger` / CEC).",
         "",
         "| Suite | N | Method | CEC | Delay GM | Delay Med | Area GM | ADP GM | `opt_core_s` | `e2e_s` |",
         "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -135,7 +147,7 @@ def main() -> int:
         ("stageA + dch", lambda c: v3_rows[c]["stageA_dch"]),
         ("stageB_v4 + dch (locked)", lambda c: v4_dch_map[c]),
     ]
-    for sname in ["ALL_161_DEDUP", "STD4", "EPFL", "ISCAS89", "Ext24"]:
+    for sname in ["ALL_159_UNIQUE", "STD4", "EPFL", "ISCAS89", "Ext24"]:
         cids = suite_cids[sname]
         n = len(cids)
         for label, fn in t1_specs:
@@ -151,15 +163,15 @@ def main() -> int:
                 f"`{d['delay_gm_pct']:+.2f}%` | `{d['delay_med_pct']:+.2f}%` | "
                 f"`{d['area_gm_pct']:+.2f}%` | `{d['adp_gm_pct']:+.2f}%` | `{d['opt_core_s']:.1f}s` | `{d['e2e_s']:.1f}s` |"
             )
-    write_csv(out / "table1_all161_main.csv", t1_headers, t1_rows)
+    write_csv(out / "table1_all159_main.csv", t1_headers, t1_rows)
 
-    # ---------------- Table 2: ITC'99 (N=28) One-Shot Blind Test (Job 66885) ----------------
+    # ---------------- Table 2: ITC'99 (N=28) Input-Disjoint External Evaluation (Job 66885) ----------------
     t2_headers = ["Method", "CEC", "Delay_GM_pct", "Delay_Med_pct", "Area_GM_pct", "ADP_GM_pct", "Wins_vs_Orig", "opt_wall_s", "e2e_s"]
     t2_rows = []
     md_t2 = [
-        "## Table 2: Zero-Leakage One-Shot Blind Test on `ITC'99` (`N = 28 / 28`, Job `66885`)",
+        "## Table 2: Input-Disjoint External Evaluation on `ITC'99` (`N = 28 / 28`, Job `66885`)",
         "",
-        "> Note: `opt_wall_s` for GPU methods in Job `66885` includes 28× standalone CLI process startup + `cudaDeviceReset` (conservative against GPU) vs ABC in-session `opt_core_s`.",
+        "> Timeline & Scope: All 28 `ITC'99` combinational AIGs have zero SHA-256 overlap with `ALL_159_UNIQUE`. Historical v3/ablation results on these 28 circuits were previously inspected in Job `66765` (2026-12-02) before v4 lock (2026-12-03), so this panel is reported as an input-disjoint external evaluation rather than a zero-exposure blind test. `opt_wall_s` for GPU methods includes 28× standalone CLI process startup + `cudaDeviceReset` (conservative against GPU) vs ABC in-session `opt_core_s`.",
         "",
         "| Method | CEC | Delay GM | Delay Med | Area GM | ADP GM | vs `orig` | `opt_wall_s` | `e2e_s` |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -192,18 +204,18 @@ def main() -> int:
         f"- `stageB_v4` vs `stageB_menu_greedy`: Delay `{p_itc['v4_vs_menuGreedy_delay']['W']}/{p_itc['v4_vs_menuGreedy_delay']['L']}/{p_itc['v4_vs_menuGreedy_delay']['T']}` (`p={p_itc['v4_vs_menuGreedy_delay']['p']:.2e}`), ADP `{p_itc['v4_vs_menuGreedy_adp']['W']}/{p_itc['v4_vs_menuGreedy_adp']['L']}/{p_itc['v4_vs_menuGreedy_adp']['T']}` (`p={p_itc['v4_vs_menuGreedy_adp']['p']:.2e}`)",
         f"- `stageB_v4` vs `stageA_fixed`: Delay `{p_itc['v4_vs_stageA_delay']['W']}/{p_itc['v4_vs_stageA_delay']['L']}/{p_itc['v4_vs_stageA_delay']['T']}` (`p={p_itc['v4_vs_stageA_delay']['p']:.2e}`), ADP `{p_itc['v4_vs_stageA_adp']['W']}/{p_itc['v4_vs_stageA_adp']['L']}/{p_itc['v4_vs_stageA_adp']['T']}` (`p={p_itc['v4_vs_stageA_adp']['p']:.2e}`)",
     ]
-    write_csv(out / "table2_itc99_blind28.csv", t2_headers, t2_rows)
+    write_csv(out / "table2_itc99_external28.csv", t2_headers, t2_rows)
 
     # ---------------- Table 3: Core Ablation & Pareto Tiers ----------------
     t3_headers = ["Suite", "Config", "Delay_GM_pct", "Delay_Med_pct", "Area_GM_pct", "ADP_GM_pct", "opt_core_s", "e2e_s", "Notes"]
     t3_rows = []
     md_t3 = [
-        "## Table 3: Core Mechanism Ablation & Delay–Area Pareto Tiers (fp64 `--grad-check`: 6/6 PASS `< 1e-4`)",
+        "## Table 3: Core Mechanism Ablation & Delay–Area Pareto Tiers (fp64 `--grad-check`: 6/6 PASS, worst L2 rel err `5.56e-5 < 1e-4`)",
         "",
         "| Suite | Config | Delay GM | Delay Med | Area GM | ADP GM | `opt_core_s` | `e2e_s` | Role |",
         "|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
-    for sname in ["ALL_161_DEDUP", "STD4", "EPFL"]:
+    for sname in ["ALL_159_UNIQUE", "STD4", "EPFL"]:
         cids = suite_cids[sname]
         entries = [
             ("stageB_menu_greedy", lambda c: v3_rows[c]["stageB_menu_greedy"], "Fixed Stage B menu, no gradient"),
@@ -233,7 +245,9 @@ def main() -> int:
     t4_headers = ["Protocol", "N", "Method", "vs_Ref_Delay_pct", "vs_Ref_Area_pct", "vs_Ref_ADP_pct", "vs_Orig_Delay_pct", "vs_Orig_Area_pct", "vs_Orig_ADP_pct", "opt_or_extra_s", "e2e_s"]
     t4_rows = []
     md_t4 = [
-        "## Table 4: EPFL (`N = 19`) Dual-Protocol Showdown vs `E-morphic (DAC'25)` (Unified `v4_knee_lam1`)",
+        "## Table 4: EPFL (`N = 19`, `hyp` Excluded) Local Bare & SOP Re-Evaluation vs `E-morphic (DAC'25)` (Unified `v4_knee_lam1`)",
+        "",
+        "> Protocol Note: `SOP + Stage B (v4_knee_lam1)` runs `rw4b` followed by `st; dch` before ASAP7 mapping (18/19 PASS, `sqrt` timeout); `SOP + E-morphic` has 5 timeouts + 1 `voter` failure (13/19 PASS); Bare `E-morphic` has 5 timeouts (14/19 PASS).",
         "",
         "### 4A. Bare Protocol (No SOP Preprocessing, Strict Common `N = 14 / 19`, 5 E-morphic Timeouts Excluded)",
         "",

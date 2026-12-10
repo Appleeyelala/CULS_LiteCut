@@ -3,20 +3,20 @@
 - **Locked Default Configuration (`v4_knee_lam1`)**: `-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 --grad-lam-area 1.0 --fo-drive-knee 4.0 --fo-low-weight 0.25 --rebuild-top-k 3 --rebuild-top-k-mode fallback` (`--tech-area-cal` off by default).
 - **Provenance Slurm Jobs**: `66750` (v3 & ABC/Stage A baselines), `66844`/`66879` (fp64 `--grad-check` 6/6 PASS `< 1e-4`), `66880` (`v4_step1 lam=2.0`), `66881` (`v4_knee_lam1` `ALL_161_DEDUP`), `66885` (`ITC'99` `N=28` blind), `66936` (`v4_knee_lam1 + dch` `ALL_161_DEDUP`), and `66940` (`EPFL SOP` `v4_knee_lam1` sync).
 
-## Table 1: Main Results on Non-`forgeEDA` Suites (`ALL_161_DEDUP` & 4 Sub-Suites, Locked `v4_knee_lam1`)
+## Table 1: Main Results on Non-`forgeEDA` Suites (`ALL_159_UNIQUE` & 4 Native Sub-Suites, Locked `v4_knee_lam1`)
 
-> 100% Post-Map `post_map.aig` `cec -n` PASS across all methods and all 161 deduplicated circuits (170 total). `opt_core_s` is strictly symmetric pure optimization algorithm time (`rw4b SUMMARY total` [+ `dch_s`] vs ABC in-session flow `opt_core_s`); `e2e_s` is full end-to-end time including CLI startup, I/O, and ASAP7 `map; topo; stime -p`.
+> 100% Post-Map `post_map.aig` `cec -n` PASS across all 8 optimization methods and all 159 SHA-256 unique AIGs (170 total records across native sub-suites; 9 `EPFL<->ACE` and 2 `EPFL<->Ext24` [`adder`, `cavlc`] cross-suite overlaps deduplicated in `ALL_159_UNIQUE`). `opt_core_s` reports optimization-phase time (`rw4b SUMMARY total` [+ `dch_s`] vs ABC in-session flow `opt_core_s`); `e2e_s` reports synthesis-to-mapped-timing time (GPU full CLI + ABC mapping session vs ABC `read_lib`-to-`stime` session, excluding ABC startup / trailing `write_aiger` / CEC).
 
 | Suite | N | Method | CEC | Delay GM | Delay Med | Area GM | ADP GM | `opt_core_s` | `e2e_s` |
 |---|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| `ALL_161_DEDUP` | 161 | `abc_resyn2` | `161/161` | `-20.87%` | `-19.20%` | `-8.45%` | `-27.55%` | `158.6s` | `609.1s` |
-| `ALL_161_DEDUP` | 161 | `abc_dch` | `161/161` | `-20.64%` | `-19.36%` | `-10.27%` | `-28.79%` | `437.2s` | `1960.7s` |
-| `ALL_161_DEDUP` | 161 | `abc_resyn2_dch` | `161/161` | `-24.16%` | `-20.04%` | `-11.20%` | `-32.65%` | `518.2s` | `1625.1s` |
-| `ALL_161_DEDUP` | 161 | `stageA_fixed` | `161/161` | `-21.94%` | `-22.36%` | `+8.05%` | `-15.66%` | `36.2s` | `607.0s` |
-| `ALL_161_DEDUP` | 161 | `stageB_menu_greedy` | `161/161` | `-18.68%` | `-18.82%` | `+6.65%` | `-13.27%` | `36.9s` | `591.0s` |
-| `ALL_161_DEDUP` | 161 | `stageB_v4 (locked)` | `161/161` | `-23.59%` | `-21.71%` | `+5.96%` | `-19.03%` | `51.9s` | `595.9s` |
-| `ALL_161_DEDUP` | 161 | `stageA + dch` | `161/161` | `-25.22%` | `-23.28%` | `-3.91%` | `-28.14%` | `491.2s` | `2029.4s` |
-| `ALL_161_DEDUP` | 161 | `stageB_v4 + dch (locked)` | `161/161` | `-24.16%` | `-22.51%` | `-5.53%` | `-28.36%` | `504.1s` | `1984.8s` |
+| `ALL_159_UNIQUE` | 159 | `abc_resyn2` | `159/159` | `-20.98%` | `-19.26%` | `-8.56%` | `-27.74%` | `158.4s` | `607.3s` |
+| `ALL_159_UNIQUE` | 159 | `abc_dch` | `159/159` | `-20.75%` | `-19.36%` | `-10.34%` | `-28.94%` | `437.1s` | `1958.3s` |
+| `ALL_159_UNIQUE` | 159 | `abc_resyn2_dch` | `159/159` | `-24.22%` | `-20.05%` | `-11.56%` | `-32.98%` | `517.9s` | `1623.0s` |
+| `ALL_159_UNIQUE` | 159 | `stageA_fixed` | `159/159` | `-21.51%` | `-22.36%` | `+7.47%` | `-15.64%` | `36.1s` | `604.3s` |
+| `ALL_159_UNIQUE` | 159 | `stageB_menu_greedy` | `159/159` | `-18.40%` | `-18.81%` | `+6.20%` | `-13.33%` | `36.8s` | `588.1s` |
+| `ALL_159_UNIQUE` | 159 | `stageB_v4 (locked)` | `159/159` | `-23.26%` | `-21.71%` | `+5.56%` | `-18.99%` | `51.6s` | `593.4s` |
+| `ALL_159_UNIQUE` | 159 | `stageA + dch` | `159/159` | `-24.83%` | `-23.11%` | `-4.42%` | `-28.15%` | `491.0s` | `2026.7s` |
+| `ALL_159_UNIQUE` | 159 | `stageB_v4 + dch (locked)` | `159/159` | `-23.84%` | `-22.43%` | `-5.82%` | `-28.27%` | `503.7s` | `1982.0s` |
 | `STD4` | 98 | `abc_resyn2` | `98/98` | `-24.92%` | `-23.43%` | `-4.72%` | `-28.46%` | `153.2s` | `534.1s` |
 | `STD4` | 98 | `abc_dch` | `98/98` | `-24.02%` | `-19.90%` | `-8.68%` | `-30.62%` | `431.0s` | `1867.6s` |
 | `STD4` | 98 | `abc_resyn2_dch` | `98/98` | `-27.58%` | `-22.13%` | `-9.19%` | `-34.24%` | `509.1s` | `1544.7s` |
@@ -52,9 +52,9 @@
 
 ---
 
-## Table 2: Zero-Leakage One-Shot Blind Test on `ITC'99` (`N = 28 / 28`, Job `66885`)
+## Table 2: Input-Disjoint External Evaluation on `ITC'99` (`N = 28 / 28`, Job `66885`)
 
-> Note: `opt_wall_s` for GPU methods in Job `66885` includes 28× standalone CLI process startup + `cudaDeviceReset` (conservative against GPU) vs ABC in-session `opt_core_s`.
+> Timeline & Scope: All 28 `ITC'99` combinational AIGs have zero SHA-256 overlap with `ALL_159_UNIQUE`. Historical v3/ablation results on these 28 circuits were previously inspected in Job `66765` (2026-12-02) before v4 lock (2026-12-03), so this panel is reported as an input-disjoint external evaluation rather than a zero-exposure blind test. `opt_wall_s` for GPU methods includes 28× standalone CLI process startup + `cudaDeviceReset` (conservative against GPU) vs ABC in-session `opt_core_s`.
 
 | Method | CEC | Delay GM | Delay Med | Area GM | ADP GM | vs `orig` | `opt_wall_s` | `e2e_s` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -72,14 +72,14 @@
 
 ---
 
-## Table 3: Core Mechanism Ablation & Delay–Area Pareto Tiers (fp64 `--grad-check`: 6/6 PASS `< 1e-4`)
+## Table 3: Core Mechanism Ablation & Delay–Area Pareto Tiers (fp64 `--grad-check`: 6/6 PASS, worst L2 rel err `5.56e-5 < 1e-4`)
 
 | Suite | Config | Delay GM | Delay Med | Area GM | ADP GM | `opt_core_s` | `e2e_s` | Role |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `ALL_161_DEDUP` | `stageB_menu_greedy` | `-18.68%` | `-18.82%` | `+6.65%` | `-13.27%` | `36.9s` | `591.0s` | Fixed Stage B menu, no gradient |
-| `ALL_161_DEDUP` | `stageB_v3_full` | `-21.57%` | `-19.98%` | `+6.63%` | `-16.37%` | `71.3s` | `636.7s` | Single-slope Path 2, top-k=1, lam=1.0 |
-| `ALL_161_DEDUP` | `stageB_v4_tight (lam=2.0)` | `-20.86%` | `-20.53%` | `+3.68%` | `-17.96%` | `57.1s` | `589.5s` | Dual-slope Path 2 + fallback top-k=3, tight-area Pareto |
-| `ALL_161_DEDUP` | `stageB_v4 (locked, lam=1.0)` | `-23.59%` | `-21.71%` | `+5.96%` | `-19.03%` | `51.9s` | `595.9s` | Locked default: dual-slope Path 2 + fallback top-k=3 |
+| `ALL_159_UNIQUE` | `stageB_menu_greedy` | `-18.40%` | `-18.81%` | `+6.20%` | `-13.33%` | `36.8s` | `588.1s` | Fixed Stage B menu, no gradient |
+| `ALL_159_UNIQUE` | `stageB_v3_full` | `-21.22%` | `-19.98%` | `+6.17%` | `-16.36%` | `71.0s` | `634.2s` | Single-slope Path 2, top-k=1, lam=1.0 |
+| `ALL_159_UNIQUE` | `stageB_v4_tight (lam=2.0)` | `-20.82%` | `-20.53%` | `+3.42%` | `-18.11%` | `56.7s` | `587.1s` | Dual-slope Path 2 + fallback top-k=3, tight-area Pareto |
+| `ALL_159_UNIQUE` | `stageB_v4 (locked, lam=1.0)` | `-23.26%` | `-21.71%` | `+5.56%` | `-18.99%` | `51.6s` | `593.4s` | Locked default: dual-slope Path 2 + fallback top-k=3 |
 | `STD4` | `stageB_menu_greedy` | `-16.87%` | `-18.24%` | `+6.28%` | `-11.66%` | `34.1s` | `504.9s` | Fixed Stage B menu, no gradient |
 | `STD4` | `stageB_v3_full` | `-21.84%` | `-20.34%` | `+7.68%` | `-15.83%` | `65.6s` | `548.7s` | Single-slope Path 2, top-k=1, lam=1.0 |
 | `STD4` | `stageB_v4_tight (lam=2.0)` | `-23.41%` | `-22.70%` | `+5.43%` | `-19.25%` | `53.2s` | `513.9s` | Dual-slope Path 2 + fallback top-k=3, tight-area Pareto |
@@ -91,7 +91,9 @@
 
 ---
 
-## Table 4: EPFL (`N = 19`) Dual-Protocol Showdown vs `E-morphic (DAC'25)` (Unified `v4_knee_lam1`)
+## Table 4: EPFL (`N = 19`, `hyp` Excluded) Local Bare & SOP Re-Evaluation vs `E-morphic (DAC'25)` (Unified `v4_knee_lam1`)
+
+> Protocol Note: `SOP + Stage B (v4_knee_lam1)` runs `rw4b` followed by `st; dch` before ASAP7 mapping (18/19 PASS, `sqrt` timeout); `SOP + E-morphic` has 5 timeouts + 1 `voter` failure (13/19 PASS); Bare `E-morphic` has 5 timeouts (14/19 PASS).
 
 ### 4A. Bare Protocol (No SOP Preprocessing, Strict Common `N = 14 / 19`, 5 E-morphic Timeouts Excluded)
 

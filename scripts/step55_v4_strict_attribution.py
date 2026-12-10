@@ -33,6 +33,9 @@ from scripts.step47_codex_unified_eval import (
 JOB66750_JSONL = Path(
     "/data/wushangge/CULS_LiteCut/runs/20261202T061901Z-step47-fast-gpu-cached-24700d1d/output/results.jsonl"
 )
+JOB66881_V4_JSONL = Path(
+    "/data/wushangge/CULS_LiteCut/runs/20261203T095348Z-step51b-v4-knee-lam1-all161-f060abfa/output/step51_v4_results.jsonl"
+)
 
 SUMMARY_TOTAL_RE = re.compile(r"rw4b SUMMARY:.*?total=([0-9.]+)ms")
 ROUND_RANK_RE = re.compile(r"rebuildRank=(\d+)")
@@ -97,12 +100,17 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load ALL_159_UNIQUE circuits (same canonical priority as step54)
+    # Load ALL_159_UNIQUE circuits (exact same 170-record universe & canonical priority as step54)
+    allowed_cids: set[str] = set()
+    with JOB66881_V4_JSONL.open() as f:
+        for line in f:
+            allowed_cids.add(json.loads(line)["cid"])
+
     v3_rows: dict[str, dict] = {}
     with JOB66750_JSONL.open() as f:
         for line in f:
             r = json.loads(line)
-            if r.get("orig_map", {}).get("delay_ps") and r.get("stageB_full", {}).get("cec") == "PASS":
+            if r["cid"] in allowed_cids:
                 v3_rows[r["cid"]] = r
 
     suite_prio = {"ACE": 0, "OpenABC": 1, "iwls2022": 2, "iwls2024": 3, "EPFL": 4, "iscas89": 5, "Ext24": 6}

@@ -1,7 +1,7 @@
 # Stage B v4 Frozen Submission-Ready Paper Tables (`stageb-v4-clean`)
 
 - **Locked Default Configuration (`v4_knee_lam1`)**: `-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 --grad-lam-area 1.0 --fo-drive-knee 4.0 --fo-low-weight 0.25 --rebuild-top-k 3 --rebuild-top-k-mode fallback` (`--tech-area-cal` off by default).
-- **Provenance Slurm Jobs**: `66750` (v3 & ABC/Stage A baselines), `66844`/`66879` (fp64 `--grad-check` 6/6 PASS `< 1e-4`), `66880` (`v4_step1 lam=2.0`), `66881` (`v4_knee_lam1` `ALL_161_DEDUP`), `66885` (`ITC'99` `N=28` blind), `66936` (`v4_knee_lam1 + dch` `ALL_161_DEDUP`), and `66940` (`EPFL SOP` `v4_knee_lam1` sync).
+- **Provenance Slurm Jobs**: `66750` (v3 & ABC/Stage A baselines), `66844`/`66879` (fp64 `--grad-check` 6/6 PASS, worst L2 rel err `5.56e-5 < 1e-4`), `66880` (`v4_step1 lam=2.0`), `66881` (`v4_knee_lam1` `ALL_159_UNIQUE`), `66885` (`ITC'99` `N=28` external eval), `66936` (`v4_knee_lam1 + dch` `ALL_159_UNIQUE`), `66940` (`EPFL SOP` `v4_knee_lam1` sync), and `67227` (same-binary 4-way strict attribution on `ALL_159_UNIQUE`).
 
 ## Table 1: Main Results on Non-`forgeEDA` Suites (`ALL_159_UNIQUE` & 4 Native Sub-Suites, Locked `v4_knee_lam1`)
 
@@ -88,6 +88,32 @@
 | `EPFL` | `stageB_v3_full` | `-25.98%` | `-22.82%` | `+24.40%` | `-7.92%` | `17.9s` | `78.3s` | Single-slope Path 2, top-k=1, lam=1.0 |
 | `EPFL` | `stageB_v4_tight (lam=2.0)` | `-21.11%` | `-22.75%` | `+12.95%` | `-10.89%` | `17.2s` | `67.9s` | Dual-slope Path 2 + fallback top-k=3, tight-area Pareto |
 | `EPFL` | `stageB_v4 (locked, lam=1.0)` | `-25.42%` | `-23.74%` | `+23.45%` | `-7.93%` | `15.2s` | `71.3s` | Locked default: dual-slope Path 2 + fallback top-k=3 |
+
+### Table 3B: Same-Binary 4-Way Strict Mechanism Attribution (Job `67227`, Freshly Built `main` Binary, `636/636` Post-Map `cec -n` PASS)
+
+> All 4 configs run on the exact same `gpuls` binary, same 159 SHA-256 unique circuits, same `--grad-lam-area 1.0`, and same `--rebuild-top-k 3 --rebuild-top-k-mode fallback` submission rule.
+
+| Suite | N | Config | CEC | Delay GM | Delay Med | Area GM | ADP GM | `opt_core_s` | `e2e_s` | Fallback | Role |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `ALL_159_UNIQUE` | 159 | `v4_menu_greedy` | `159/159` | `-18.13%` | `-18.81%` | `+6.20%` | `-13.05%` | `29.3s` | `610.9s` | `0` | Same binary, same menu & dual-slope guard, NO gradient |
+| `ALL_159_UNIQUE` | 159 | `v4_no_fo_grad` | `159/159` | `-18.72%` | `-16.67%` | `+5.71%` | `-14.08%` | `51.7s` | `565.2s` | `0` | Path 1 timing/slew gradient ONLY (Path 2 off) |
+| `ALL_159_UNIQUE` | 159 | `v4_single_slope` | `159/159` | `-21.75%` | `-19.98%` | `+6.18%` | `-16.91%` | `52.1s` | `568.8s` | `2` | Path 1 + single-slope Path 2 + fallback top-k=3 |
+| `ALL_159_UNIQUE` | 159 | `v4_full` | `159/159` | `-23.30%` | `-21.71%` | `+5.49%` | `-19.09%` | `55.2s` | `568.4s` | `2` | Locked v4 default: Path 1 + dual-slope Path 2 + fallback top-k=3 |
+| `STD4` | 98 | `v4_menu_greedy` | `98/98` | `-16.79%` | `-18.24%` | `+6.33%` | `-11.53%` | `27.2s` | `539.5s` | `0` | Same binary, same menu & dual-slope guard, NO gradient |
+| `STD4` | 98 | `v4_no_fo_grad` | `98/98` | `-17.40%` | `-15.31%` | `+7.09%` | `-11.54%` | `47.9s` | `494.5s` | `0` | Path 1 timing/slew gradient ONLY (Path 2 off) |
+| `STD4` | 98 | `v4_single_slope` | `98/98` | `-22.73%` | `-20.37%` | `+7.70%` | `-16.78%` | `48.4s` | `498.0s` | `2` | Path 1 + single-slope Path 2 + fallback top-k=3 |
+| `STD4` | 98 | `v4_full` | `98/98` | `-25.27%` | `-23.72%` | `+7.18%` | `-19.91%` | `51.2s` | `498.2s` | `2` | Locked v4 default: Path 1 + dual-slope Path 2 + fallback top-k=3 |
+
+| Suite | Isolated Mechanism (Same Binary) | Delay Rel GM | Delay W/L/T (`p`) | ADP Rel GM | ADP W/L/T (`p`) |
+|---|---|---:|---|---:|---|
+| `ALL_159_UNIQUE` | `v4_full` vs `v4_menu_greedy` (Full Joint Grad) | `-6.32%` | `94/58/7` (`p=4.10e-04`) | `-6.95%` | `99/55/5` (`p=1.26e-04`) |
+| `ALL_159_UNIQUE` | `v4_no_fo_grad` vs `v4_menu_greedy` (Path 1 Only) | `-0.72%` | `69/80/10` (`p=7.81e-01`) | `-1.19%` | `79/74/6` (`p=7.33e-01`) |
+| `ALL_159_UNIQUE` | `v4_full` vs `v4_no_fo_grad` (Path 2 Dual-Slope FO) | `-5.64%` | `93/55/11` (`p=2.52e-04`) | `-5.83%` | `98/53/8` (`p=1.20e-04`) |
+| `ALL_159_UNIQUE` | `v4_full` vs `v4_single_slope` (Dual-Slope Knee) | `-1.98%` | `71/69/19` (`p=2.91e-01`) | `-2.62%` | `77/70/12` (`p=9.40e-02`) |
+| `STD4` | `v4_full` vs `v4_menu_greedy` (Full Joint Grad) | `-10.18%` | `63/31/4` (`p=4.25e-05`) | `-9.47%` | `67/28/3` (`p=9.87e-05`) |
+| `STD4` | `v4_no_fo_grad` vs `v4_menu_greedy` (Path 1 Only) | `-0.73%` | `42/50/6` (`p=5.59e-01`) | `-0.02%` | `48/46/4` (`p=7.50e-01`) |
+| `STD4` | `v4_full` vs `v4_no_fo_grad` (Path 2 Dual-Slope FO) | `-9.53%` | `65/29/4` (`p=2.60e-06`) | `-9.46%` | `68/27/3` (`p=1.23e-06`) |
+| `STD4` | `v4_full` vs `v4_single_slope` (Dual-Slope Knee) | `-3.28%` | `45/44/9` (`p=1.92e-01`) | `-3.75%` | `53/41/4` (`p=4.04e-02`) |
 
 ---
 

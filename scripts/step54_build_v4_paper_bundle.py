@@ -36,6 +36,7 @@ JOB66880_V4_JSONL = Path("/data/wushangge/CULS_LiteCut/runs/20261203T093957Z-ste
 JOB66881_V4_JSONL = Path("/data/wushangge/CULS_LiteCut/runs/20261203T095348Z-step51b-v4-knee-lam1-all161-f060abfa/output/step51_v4_results.jsonl")
 JOB66885_SUM = Path("/data/wushangge/CULS_LiteCut/runs/20261203T100851Z-step52b-v4-itc99-blind-1196e495/output/step52_itc99_summary.json")
 STEP53_DIR = Path("/data/wushangge/CULS_LiteCut/runs/20261204T020250Z-step53-v4-dch-and-sop-sync-b0e235e2/output")
+JOB67227_SUM = Path("/data/wushangge/CULS_LiteCut/runs/20261210T102956Z-step55b-v4-strict-attribution-e0ebb358/output/step55_attribution_summary.json")
 BARE_EMORPHIC_JSON = Path("/data/wushangge/CULS_LiteCut/assets/emorphic_ref/epfl19_merged.json")
 SOP_SHOWDOWN_JSON = Path("/data/wushangge/CULS_LiteCut/assets/emorphic_ref/epfl19_sop_showdown.json")
 
@@ -236,6 +237,56 @@ def main() -> int:
             )
     write_csv(out / "table3_ablation_pareto.csv", t3_headers, t3_rows)
 
+    # ---------------- Table 3B: Same-Binary 4-Way Strict Mechanism Attribution (Job 67227) ----------------
+    s_attr = json.loads(JOB67227_SUM.read_text())
+    t3b_headers = ["Suite", "N", "Config", "CEC", "Delay_GM_pct", "Delay_Med_pct", "Area_GM_pct", "ADP_GM_pct", "opt_core_s", "e2e_s", "Fallback_Hits", "Role"]
+    t3b_rows = []
+    md_t3 += [
+        "",
+        "### Table 3B: Same-Binary 4-Way Strict Mechanism Attribution (Job `67227`, Freshly Built `main` Binary, `636/636` Post-Map `cec -n` PASS)",
+        "",
+        "> All 4 configs run on the exact same `gpuls` binary, same 159 SHA-256 unique circuits, same `--grad-lam-area 1.0`, and same `--rebuild-top-k 3 --rebuild-top-k-mode fallback` submission rule.",
+        "",
+        "| Suite | N | Config | CEC | Delay GM | Delay Med | Area GM | ADP GM | `opt_core_s` | `e2e_s` | Fallback | Role |",
+        "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for sname in ["ALL_159_UNIQUE", "STD4"]:
+        for cfg in ["v4_menu_greedy", "v4_no_fo_grad", "v4_single_slope", "v4_full"]:
+            st = s_attr["suites"][sname][cfg]
+            t3b_rows.append([
+                sname, st["n"], cfg, f"{st['cec_pass']}/{st['n']}",
+                f"{st['delay_gm_pct']:+.2f}", f"{st['delay_med_pct']:+.2f}",
+                f"{st['area_gm_pct']:+.2f}", f"{st['adp_gm_pct']:+.2f}",
+                f"{st['opt_core_s']:.1f}", f"{st['e2e_s']:.1f}", st["fallback_hits"], st["desc"],
+            ])
+            md_t3.append(
+                f"| `{sname}` | {st['n']} | `{cfg}` | `{st['cec_pass']}/{st['n']}` | "
+                f"`{st['delay_gm_pct']:+.2f}%` | `{st['delay_med_pct']:+.2f}%` | "
+                f"`{st['area_gm_pct']:+.2f}%` | `{st['adp_gm_pct']:+.2f}%` | "
+                f"`{st['opt_core_s']:.1f}s` | `{st['e2e_s']:.1f}s` | `{st['fallback_hits']}` | {st['desc']} |"
+            )
+    md_t3 += [
+        "",
+        "| Suite | Isolated Mechanism (Same Binary) | Delay Rel GM | Delay W/L/T (`p`) | ADP Rel GM | ADP W/L/T (`p`) |",
+        "|---|---|---:|---|---:|---|",
+    ]
+    attr_pairs = [
+        ("full_vs_menuGreedy", "`v4_full` vs `v4_menu_greedy` (Full Joint Grad)"),
+        ("noFo_vs_menuGreedy", "`v4_no_fo_grad` vs `v4_menu_greedy` (Path 1 Only)"),
+        ("full_vs_noFo", "`v4_full` vs `v4_no_fo_grad` (Path 2 Dual-Slope FO)"),
+        ("full_vs_singleSlope", "`v4_full` vs `v4_single_slope` (Dual-Slope Knee)"),
+    ]
+    for sname in ["ALL_159_UNIQUE", "STD4"]:
+        for pk, plbl in attr_pairs:
+            pd = s_attr["pairs"][sname][f"{pk}_delay"]
+            pa = s_attr["pairs"][sname][f"{pk}_adp"]
+            md_t3.append(
+                f"| `{sname}` | {plbl} | `{pd['rel_gm_pct']:+.2f}%` | "
+                f"`{pd['W']}/{pd['L']}/{pd['T']}` (`p={pd['p']:.2e}`) | "
+                f"`{pa['rel_gm_pct']:+.2f}%` | `{pa['W']}/{pa['L']}/{pa['T']}` (`p={pa['p']:.2e}`) |"
+            )
+    write_csv(out / "table3b_same_binary_attribution.csv", t3b_headers, t3b_rows)
+
     # ---------------- Table 4: EPFL vs E-morphic (DAC'25) Dual Protocol (Bare N=14 + SOP N=13 & N=17) ----------------
     em_merged = json.loads(BARE_EMORPHIC_JSON.read_text())
     em_rows = em_merged["rows"] if isinstance(em_merged, dict) and "rows" in em_merged else em_merged
@@ -316,7 +367,7 @@ def main() -> int:
         "# Stage B v4 Frozen Submission-Ready Paper Tables (`stageb-v4-clean`)",
         "",
         "- **Locked Default Configuration (`v4_knee_lam1`)**: `-r 3 --joint-grad --steps 25 --lr 0.20 --disc-lam 0.30 --fo-inc-lam 0.0 --grad-lam-area 1.0 --fo-drive-knee 4.0 --fo-low-weight 0.25 --rebuild-top-k 3 --rebuild-top-k-mode fallback` (`--tech-area-cal` off by default).",
-        "- **Provenance Slurm Jobs**: `66750` (v3 & ABC/Stage A baselines), `66844`/`66879` (fp64 `--grad-check` 6/6 PASS `< 1e-4`), `66880` (`v4_step1 lam=2.0`), `66881` (`v4_knee_lam1` `ALL_161_DEDUP`), `66885` (`ITC'99` `N=28` blind), `66936` (`v4_knee_lam1 + dch` `ALL_161_DEDUP`), and `66940` (`EPFL SOP` `v4_knee_lam1` sync).",
+        "- **Provenance Slurm Jobs**: `66750` (v3 & ABC/Stage A baselines), `66844`/`66879` (fp64 `--grad-check` 6/6 PASS, worst L2 rel err `5.56e-5 < 1e-4`), `66880` (`v4_step1 lam=2.0`), `66881` (`v4_knee_lam1` `ALL_159_UNIQUE`), `66885` (`ITC'99` `N=28` external eval), `66936` (`v4_knee_lam1 + dch` `ALL_159_UNIQUE`), `66940` (`EPFL SOP` `v4_knee_lam1` sync), and `67227` (same-binary 4-way strict attribution on `ALL_159_UNIQUE`).",
         "",
         *md_t1, "", "---", "",
         *md_t2, "", "---", "",

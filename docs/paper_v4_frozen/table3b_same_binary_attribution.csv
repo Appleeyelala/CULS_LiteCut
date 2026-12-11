@@ -1,0 +1,9 @@
+Suite,N,Config,CEC,Delay_GM_pct,Delay_Med_pct,Area_GM_pct,ADP_GM_pct,opt_core_s,e2e_s,Fallback_Hits,Role
+ALL_159_UNIQUE,159,v4_menu_greedy,159/159,-18.13,-18.81,+6.20,-13.05,29.3,610.9,0,"Same binary, same menu & dual-slope guard, NO gradient"
+ALL_159_UNIQUE,159,v4_no_fo_grad,159/159,-18.72,-16.67,+5.71,-14.08,51.7,565.2,0,Path 1 timing/slew gradient ONLY (Path 2 off)
+ALL_159_UNIQUE,159,v4_single_slope,159/159,-21.75,-19.98,+6.18,-16.91,52.1,568.8,2,Path 1 + single-slope Path 2 + fallback top-k=3
+ALL_159_UNIQUE,159,v4_full,159/159,-23.30,-21.71,+5.49,-19.09,55.2,568.4,2,Locked v4 default: Path 1 + dual-slope Path 2 + fallback top-k=3
+STD4,98,v4_menu_greedy,98/98,-16.79,-18.24,+6.33,-11.53,27.2,539.5,0,"Same binary, same menu & dual-slope guard, NO gradient"
+STD4,98,v4_no_fo_grad,98/98,-17.40,-15.31,+7.09,-11.54,47.9,494.5,0,Path 1 timing/slew gradient ONLY (Path 2 off)
+STD4,98,v4_single_slope,98/98,-22.73,-20.37,+7.70,-16.78,48.4,498.0,2,Path 1 + single-slope Path 2 + fallback top-k=3
+STD4,98,v4_full,98/98,-25.27,-23.72,+7.18,-19.91,51.2,498.2,2,Locked v4 default: Path 1 + dual-slope Path 2 + fallback top-k=3

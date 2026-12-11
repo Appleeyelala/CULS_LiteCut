@@ -251,11 +251,17 @@ $$\mathcal{L}(\mathbf{z}) = \underbrace{t_1 \cdot \frac{\text{TNS}_\gamma(\mathb
 
 > 盲测中 `stageB_v4` 显著战胜无梯度 `menu-greedy`（ADP $p=0.0451$），面积开销仅 `+1.08%`；所有 `+dch` 流在 `ITC'99` 上均正延迟退化（连官方 `abc_dch` 也为 `+1.05%`），属于 ABC `dch+map` 在中小控制电路上的固有现象。
 
-### 表 3：核心消融与 Delay–Area Pareto 旋钮（`ALL_159_UNIQUE`）
-- `stageB_menu_greedy`（无梯度）：Delay `-18.40%` / Area `+6.20%` / ADP `-13.33%` / `opt_core_s 36.8s`
-- `stageB_v3_full`（单斜率 + top-k=1）：Delay `-21.22%` / Area `+6.17%` / ADP `-16.36%` / `opt_core_s 71.0s`
-- `stageB_v4_tight (lam=2.0)`（紧面积 Pareto）：Delay `-20.82%` / Area **`+3.42%`** / ADP `-18.11%` / `opt_core_s 56.7s`
-- **`stageB_v4 (locked, lam=1.0)`**（默认主力）：Delay **`-23.26%`** / Area `+5.56%` / ADP **`-18.99%`** / `opt_core_s 51.6s`
+### 表 3：核心消融、同二进制 4 组严格归因（Job `67227`）与 Pareto 旋钮（`ALL_159_UNIQUE`）
+1. **同二进制 4 组严格机制归因（完全相同的新编 `gpuls` 二进制、同菜单、同 `fallback top-k=3`、`636/636` 映射后 `cec -n` PASS）**：
+   - `v4_menu_greedy`（无梯度）：Delay `-18.13%` / Area `+6.20%` / ADP `-13.05%` / `opt_core_s 29.3s`
+   - `v4_no_fo_grad`（**仅 Path 1**，关闭 Path 2）：Delay `-18.72%` / Area `+5.71%` / ADP `-14.08%`（vs `menu_greedy` 仅 `-0.72%`, $p=0.781$，**单靠 Path 1 几乎打不赢贪心**）
+   - `v4_single_slope`（Path 1 + 单斜率 Path 2 + 同 `fallback`）：Delay `-21.75%` / Area `+6.18%` / ADP `-16.91%`
+   - **`v4_full`（完整锁版：Path 1 + 双斜率驱动拐点 Path 2 + `fallback`）**：Delay **`-23.30%`** / Area **`+5.49%`** / ADP **`-19.09%`** / `opt_core_s 55.2s`
+   - **同二进制逐层配对检验**：
+     - 完整联合梯度（`v4_full` vs `v4_menu_greedy`）：`ALL_159` Delay `-6.32%`（`94/58/7`, $p=4.10\times 10^{-4}$）、ADP `-6.95%`（$p=1.26\times 10^{-4}$）；`STD4` Delay `-10.18%`（$p=4.25\times 10^{-5}$）。
+     - **纯 Path 2 扇出伴随（`v4_full` vs `v4_no_fo_grad`）**：`ALL_159` Delay **`-5.64%`**（`93/55/11`, **$p=2.52\times 10^{-4}$**）、ADP `-5.83%`（**$p=1.20\times 10^{-4}$**）；`STD4` Delay **`-9.53%`**（**$p=2.60\times 10^{-6}$**）——严格证明 Path 2 跨区共享扇出反传是核心胜负手！
+     - **纯双斜率驱动拐点（`v4_full` vs `v4_single_slope`）**：`ALL_159` Delay `-1.98%` / ADP `-2.62%`；`STD4` ADP **`-3.75%`**（`53/41/4`, **$p=0.0404$**）。
+2. **Delay–Area Pareto 旋钮**：`v4_tight (lam=2.0)` 可将 `ALL_159` 面积压至 **`+3.42%`**（Delay `-20.82%` / ADP `-18.11%`），`v4_full (lam=1.0)` 为默认主力（Delay `-23.26%~-23.30%` / Area `+5.49%~+5.56%` / ADP `-18.99%~-19.09%`）。
 
 ### 表 4：与顶会 SOTA `E-morphic (DAC'25)` 的双口径对决（`EPFL`）
 1. **裸跑协议（无 SOP 预处理，严格公共 N=14/19，E-morphic 在 5 张大电路超时）**：

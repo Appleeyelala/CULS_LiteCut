@@ -28,7 +28,7 @@ from pathlib import Path
 
 from scripts.step47_codex_unified_eval import (
     DEFAULT_ABC_CACHE,
-    RESYN2_CMD,
+    RESYN2_EXPANDED,
     _gm,
     _run_abc_timed_in_session,
 )
@@ -330,7 +330,7 @@ def main() -> int:
 
     for sha, info in unique_by_sha.items():
         # Reuse ABC baselines if cached & PASS
-        for mkey, flow in [("orig_map", ""), ("abc_resyn2", RESYN2_CMD), ("abc_dch", "dch")]:
+        for mkey, flow in [("orig_map", ""), ("abc_resyn2", f"strash; {RESYN2_EXPANDED}"), ("abc_dch", "dch")]:
             ckey = f"{mkey}||{sha}"
             ent = abc_cache_entries.get(ckey)
             if ent and ent.get("status") == "OK" and ent.get("delay_ps") and ent.get("area") and (mkey == "orig_map" or ent.get("cec") == "PASS"):

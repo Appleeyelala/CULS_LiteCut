@@ -55,6 +55,15 @@ struct Rw4BParams {
     bool techAreaCal = false;       // Stage B v4 Step 2: offline ASAP7 4-cut NPN template area calibration
     float etaCut = 0.25f;           // Stage B v4 Step 2: cut-leaf expansion penalty eta_cut
     bool gradTrace = false;
+    // Stage B v5 modular toggles (all default-OFF to preserve exact v4 baseline)
+    float maxCumAreaInc = 0.0f;     // A1: >0 enforces N_new <= floor((1 + maxCumAreaInc) * N_entry)
+    bool gradHighThetaBackup = false; // A2: independent pure-gradient high-theta backup queue
+    bool outerDualSlope = false;    // A3-load: unify outer forward/menu/guard with dual-slope load
+    bool fixWarmBest = false;       // A3-wb: re-select best remaining positive cand when wire-fold warm-best is pruned
+    bool offCritAreaPass = false;   // A4: 1-pass off-critical 4-cut area recovery after timing rounds
+    bool flowPreBal = false;        // Phase 2: guarded pure-GPU balance before rw4b
+    bool flowPostRfz = false;       // Phase 2: guarded pure-GPU refactor -m -z after rw4b
+    bool cpuGrad = false;           // Phase 3: same-algorithm OpenMP CPU joint-grad solver
     int verbose = 1;
 };
 

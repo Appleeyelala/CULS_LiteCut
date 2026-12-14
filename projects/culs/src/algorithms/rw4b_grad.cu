@@ -11,6 +11,9 @@
 #include <vector>
 
 #include <cuda_runtime.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "common.h"
 
@@ -1305,20 +1308,25 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
                 }
             }
             double globalRel = std::sqrt(sumSqDiff) / std::max(std::sqrt(sumSqNum), 1e-9);
-            bool ptPass = (globalRel < 1e-4);
+            bool ptPass = (tested > 0) && std::isfinite(globalRel) && std::isfinite(maxAbs) && (globalRel < 1e-4);
             if (!ptPass) allPointsPass = false;
             if (globalRel > worstGlobalRel) worstGlobalRel = globalRel;
             if (maxAbs > worstMaxAbs) worstMaxAbs = maxAbs;
             totalTested += tested;
-            printf("rw4b-grad CHECK [%s]: M=%d tested=%d global_l2_rel_err=%.3e max_abs_err=%.3e (worst m=%d k=%d wire=%d ana=%.6e num=%.6e) [%s]\n",
-                   tp.name, M, tested, globalRel, maxAbs, worstM, worstK,
+            printf("rw4b-grad CHECK [%s] (mode=%s lamA=%.2f): M=%d tested=%d global_l2_rel_err=%.3e max_abs_err=%.3e (worst m=%d k=%d wire=%d ana=%.6e num=%.6e) [%s]\n",
+                   tp.name, (params.deterministic ? "det" : "fast_cuda"), params.gradLamArea, M, tested, globalRel, maxAbs, worstM, worstK,
                    (worstM >= 0 ? (prob.candWireLit[worstM * kGradMaxK + worstK] >= 0 ? 1 : 0) : 0),
                    worstAna, worstNum, (ptPass ? "PASS<1e-4" : "FAIL"));
         }
         stats.gradCheckTested = totalTested;
         stats.gradCheckMaxRelErr = worstGlobalRel;
         stats.gradCheckMaxAbsErr = worstMaxAbs;
-        stats.gradCheckPassed = allPointsPass;
+        stats.gradCheckPassed = allPointsPass && (totalTested > 0);
+        if (!stats.gradCheckPassed) {
+            fprintf(stderr, "FATAL: rw4b-grad CHECK FAILED (tested=%d worst_l2_rel=%.3e)\n",
+                    totalTested, worstGlobalRel);
+            std::exit(2);
+        }
 
         // Reset logits to warm-start before real optimization
         initWarmLogits(hLogits);
@@ -1530,6 +1538,53 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
         keepProposal(th, dHardPre, dHard, hDa, rawCnt, rejCnt);
     }
 
+    // Stage B v5 A2: Independent pure-gradient high-threshold backup queue (never crowds primary Top-K)
+    if (params.gradHighThetaBackup && !params.menuGreedy) {
+        const float backupThetas[4] = {0.92f, 0.96f, 0.985f, 0.995f};
+        for (float th : backupThetas) {
+            int rawCnt = 0;
+            for (int m = 0; m < M; ++m) {
+                int K = prob.candCount[m];
+                int base = m * kGradMaxK;
+                int bestK = 0;
+                float bestP = th;
+                for (int k = 1; k < K; ++k) {
+                    float pk = hProb[base + k];
+                    if (pk >= bestP) { bestP = pk; bestK = k; }
+                }
+                tmpChoices[m] = bestK;
+                if (bestK > 0) rawCnt++;
+            }
+            if (rawCnt == 0) continue;
+            int daPre = 0;
+            float dHardPre = evalHardDelayFromChoices(tmpChoices, daPre);
+            int rejCnt = 0;
+            int hDa = daPre;
+            float dHard = dHardPre;
+            if (guardFn) {
+                rejCnt = guardFn(tmpChoices, hProb);
+                if (rejCnt > 0) {
+                    dHard = evalHardDelayFromChoices(tmpChoices, hDa);
+                }
+            }
+            if (rawCnt == rejCnt || !std::isfinite(dHard) || dHard > depth0 + 1e-3f) continue;
+            const float sc = discreteScore(dHard, depth0, hDa, nNodes, wTotal);
+            if (!std::isfinite(sc) || sc >= -1e-7f) continue;
+            bool dup = false;
+            for (const auto & p0 : stats.proposals) if (p0.choices == tmpChoices) { dup = true; break; }
+            for (const auto & p1 : stats.backupProposals) if (p1.choices == tmpChoices) { dup = true; break; }
+            if (!dup) {
+                stats.backupProposals.push_back({tmpChoices, sc, th, dHardPre, dHard, rawCnt, rejCnt});
+            }
+        }
+        std::sort(stats.backupProposals.begin(), stats.backupProposals.end(),
+                  [](const DiscProposal & a, const DiscProposal & b) {
+                      if (a.score != b.score) return a.score < b.score;
+                      return a.theta > b.theta;
+                  });
+        if (stats.backupProposals.size() > 3) stats.backupProposals.resize(3);
+    }
+
     // Phase 5 (P0-D) + P1-3 (--menu-greedy): guarded Stage A greedy local ADP choice on Stage B's fixed menu
     if (params.stageAFallback || params.menuGreedy) {
         int rawCnt = 0;
@@ -1568,6 +1623,582 @@ GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & pa
     cudaFree(d_candArr); cudaFree(d_candOutSlew); cudaFree(d_candRootInSlew); cudaFree(d_candFwdW);
     cudaFree(d_gArr); cudaFree(d_gSlew); cudaFree(d_gPiNegArr); cudaFree(d_gPiNegSlew); cudaFree(d_gFo);
     cudaFree(d_poArr); cudaFree(d_lossBuf);
+    return stats;
+}
+
+// =========================================================================
+// Stage B v5 Phase 3: Same-Algorithm OpenMP Multi-Threaded Pure-CPU Solver
+// =========================================================================
+GradSolveStats solveJointGradCPU(const GradProblem & prob, const Rw4BParams & params,
+                                 const DiscGuardFn & guardFn) {
+    GradSolveStats stats;
+    const int M = prob.M;
+    const int nPIs = prob.nPIs, nPOs = prob.nPOs, nObjs = prob.nObjs, nNodes = prob.nNodes, maxLv = prob.maxLv;
+    if (M <= 0 || nNodes <= 0 || nPOs <= 0) return stats;
+
+    const float alpha = params.fanoutAlpha;
+    const float piAlpha = params.piFanoutAlpha;
+    const float beta = params.slewBeta;
+    const float wTotal = params.adpW;
+    const float lamArea = params.gradLamArea;
+    const float foIncLam = params.foIncLam;
+    const float foIncTh = params.foIncTh;
+    const float tauFo = params.gradTauFo;
+    const float fDrive = params.foDriveKnee;
+    const float wLow = params.foLowWeight;
+    const float stepClip = params.gradStepClip;
+    const float tauPFinal = params.gradTauPFinal;
+    const bool piPhaseAware = params.piPhaseAware;
+    const float depth0 = std::max(1.0f, prob.depth0);
+    const float tau0 = std::max(0.5f, prob.tau0);
+    const float tTarget = params.tnsRho * depth0;
+    const float lr = params.gradLr;
+    const int MK = M * kGradMaxK;
+
+    const auto & f0 = *prob.f0;
+    const auto & f1 = *prob.f1;
+    const auto & outs = *prob.outs;
+    const auto & lvOff = *prob.lvOff;
+
+    auto spF = [](float x, float tau) -> float {
+        float z = x / tau;
+        if (z > 20.0f) return x;
+        if (z < -20.0f) return 0.0f;
+        return tau * std::log1p(std::exp(z));
+    };
+    auto sigF = [](float x, float tau) -> float {
+        float z = x / tau;
+        if (z > 20.0f) return 1.0f;
+        if (z < -20.0f) return 0.0f;
+        return 1.0f / (1.0f + std::exp(-z));
+    };
+    auto ldSmooth = [&](float fo) -> float {
+        return wLow * spF(fo - 1.0f, tauFo) + (1.0f - wLow) * spF(fo - fDrive, tauFo);
+    };
+    auto ldDeriv = [&](float fo) -> float {
+        return wLow * sigF(fo - 1.0f, tauFo) + (1.0f - wLow) * sigF(fo - fDrive, tauFo);
+    };
+    auto ldHard = [&](float fo) -> float {
+        float h1 = fo > 1.0f ? (fo - 1.0f) : 0.0f;
+        float h2 = fo > fDrive ? (fo - fDrive) : 0.0f;
+        return wLow * h1 + (1.0f - wLow) * h2;
+    };
+    auto lse2W = [](float a, float b, float g, float & w0, float & w1) -> float {
+        float m = a >= b ? a : b;
+        float e0 = std::exp((a - m) / g), e1 = std::exp((b - m) / g);
+        float s = e0 + e1;
+        w0 = e0 / s; w1 = e1 / s;
+        return m + g * std::log(s);
+    };
+
+    std::vector<float> logits(MK, 0.0f), probArr(MK, 0.0f), adamM(MK, 0.0f), adamV(MK, 0.0f), gLogits(MK, 0.0f);
+    for (int m = 0; m < M; ++m) {
+        logits[m * kGradMaxK + 0] = params.gradZ0;
+    }
+
+    std::vector<float> expFo(nObjs, 0.0f), arr(nObjs, 0.0f), slew(nObjs, 0.0f), slewIn(nObjs, 0.0f);
+    std::vector<float> fwdW(nObjs * 4, 0.0f);
+    std::vector<float> candArr(MK, 0.0f), candOutSlew(MK, 0.0f), candRootInSlew(MK, 0.0f);
+    std::vector<float> candFwdW(MK * kGradMaxSubGates * 2, 0.0f);
+    std::vector<float> gArr(nObjs, 0.0f), gSlew(nObjs, 0.0f), gPiNegArr(nPIs + 1, 0.0f), gPiNegSlew(nPIs + 1, 0.0f), gFo(nObjs, 0.0f);
+    std::vector<float> poArr(nPOs, 0.0f);
+
+    int nThreads = 1;
+#ifdef _OPENMP
+    nThreads = omp_get_max_threads();
+#endif
+    // Thread-local buffers for contention-free CSR fanout & backward adjoint reduction
+    std::vector<std::vector<float>> tlExpFo(nThreads, std::vector<float>(nObjs, 0.0f));
+    std::vector<std::vector<float>> tlGArr(nThreads, std::vector<float>(nObjs, 0.0f));
+    std::vector<std::vector<float>> tlGSlew(nThreads, std::vector<float>(nObjs, 0.0f));
+    std::vector<std::vector<float>> tlGPiA(nThreads, std::vector<float>(nPIs + 1, 0.0f));
+    std::vector<std::vector<float>> tlGPiS(nThreads, std::vector<float>(nPIs + 1, 0.0f));
+
+    auto readLit = [&](int lit, float & aOut, float & sOut) {
+        int u = lit >> 1;
+        if (u == 0) { aOut = 0.0f; sOut = 0.0f; return; }
+        if (u <= nPIs) {
+            if (piPhaseAware && (lit & 1)) {
+                float ld = ldSmooth(expFo[u]);
+                aOut = piAlpha * ld; sOut = ld;
+            } else { aOut = 0.0f; sOut = 0.0f; }
+            return;
+        }
+        aOut = arr[u]; sOut = slew[u];
+    };
+
+    float poNorm = 1.0f;
+    auto tLoop0 = std::chrono::steady_clock::now();
+
+    const int T = std::max(1, params.gradSteps);
+    float lastTauP = 1.0f;
+    float midTauP = 1.0f - (1.0f - tauPFinal) * (0.30f / 0.55f);
+
+    if (!params.menuGreedy) {
+        for (int t = 1; t <= T; ++t) {
+            float frac = (T == 1) ? 0.0f : (static_cast<float>(t - 1) / static_cast<float>(T - 1));
+            float t1, t2, gamma, gammaS, tauP, discLam;
+            if (frac <= 0.40f) {
+                t1 = 0.85f * wTotal; t2 = 0.15f * wTotal; gamma = 1.5f * tau0; gammaS = 1.0f; tauP = 1.0f; discLam = 0.0f;
+            } else if (frac <= 0.72f) {
+                float u = (frac - 0.40f) / 0.32f;
+                t1 = (0.85f - 0.45f * u) * wTotal; t2 = wTotal - t1;
+                gamma = (1.5f - 0.5f * u) * tau0; gammaS = 1.0f - 0.3f * u;
+                tauP = 1.0f - (1.0f - midTauP) * u; discLam = 0.35f * params.discLam * u;
+            } else {
+                float u = (frac - 0.72f) / 0.28f;
+                t1 = (0.40f - 0.15f * u) * wTotal; t2 = wTotal - t1;
+                gamma = (1.0f - 0.5f * u) * tau0; gammaS = 0.7f - 0.3f * u;
+                tauP = midTauP - (midTauP - tauPFinal) * u; discLam = (0.35f + 0.65f * u) * params.discLam;
+            }
+            lastTauP = tauP;
+
+            // 1. Softmax + expected fanout
+            for (int u = 0; u < nObjs; ++u) expFo[u] = static_cast<float>(prob.foBase[u]);
+#ifdef _OPENMP
+#pragma omp parallel if(M >= 256)
+#endif
+            {
+                int tid = 0;
+#ifdef _OPENMP
+                tid = omp_get_thread_num();
+#endif
+                auto & locFo = tlExpFo[tid];
+                if (nThreads > 1 && M >= 256) std::fill(locFo.begin(), locFo.end(), 0.0f);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (int m = 0; m < M; ++m) {
+                    int K = prob.candCount[m], base = m * kGradMaxK;
+                    float mx = logits[base];
+                    for (int k = 1; k < K; ++k) if (logits[base + k] > mx) mx = logits[base + k];
+                    float sumE = 0.0f;
+                    for (int k = 0; k < K; ++k) { probArr[base + k] = std::exp((logits[base + k] - mx) / tauP); sumE += probArr[base + k]; }
+                    float invS = 1.0f / sumE;
+                    for (int k = 0; k < K; ++k) {
+                        float pk = probArr[base + k] * invS;
+                        probArr[base + k] = pk;
+                        if (k > 0) {
+                            int slot = base + k;
+                            for (int e = prob.foDeltaOffset[slot]; e < prob.foDeltaOffset[slot + 1]; ++e) {
+                                int u = prob.foDeltaNode[e];
+                                float dv = pk * static_cast<float>(prob.foDeltaVal[e]);
+                                if (nThreads > 1 && M >= 256) locFo[u] += dv;
+                                else expFo[u] += dv;
+                            }
+                        }
+                    }
+                }
+            }
+            if (nThreads > 1 && M >= 256) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                for (int u = 0; u < nObjs; ++u) {
+                    float s = expFo[u];
+                    for (int th = 0; th < nThreads; ++th) s += tlExpFo[th][u];
+                    expFo[u] = s;
+                }
+            }
+
+            // 2. Levelized smooth forward
+            for (int l = 1; l <= maxLv; ++l) {
+                int sId = lvOff[l], cnt = lvOff[l + 1] - sId;
+                if (cnt <= 0) continue;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(cnt >= 128)
+#endif
+                for (int idx = 0; idx < cnt; ++idx) {
+                    int id = sId + idx;
+                    int regIdx = prob.isRegionRoot[id];
+                    float ld = ldSmooth(expFo[id]);
+                    if (regIdx < 0) {
+                        float a0, s0, a1, s1;
+                        readLit(f0[id], a0, s0); readLit(f1[id], a1, s1);
+                        float wa0, wa1, ws0, ws1;
+                        float aIn = lse2W(a0, a1, gamma, wa0, wa1);
+                        float sIn = lse2W(s0, s1, gammaS, ws0, ws1);
+                        arr[id] = aIn + 1.0f + alpha * ld * (1.0f + beta * sIn);
+                        slew[id] = ld; slewIn[id] = sIn;
+                        fwdW[id * 4 + 0] = wa0; fwdW[id * 4 + 1] = wa1;
+                        fwdW[id * 4 + 2] = ws0; fwdW[id * 4 + 3] = ws1;
+                    } else {
+                        int K = prob.candCount[regIdx], base = regIdx * kGradMaxK;
+                        float mixA = 0.0f, mixS = 0.0f;
+                        for (int k = 0; k < K; ++k) {
+                            int slot = base + k;
+                            float pk = probArr[slot];
+                            int wl = prob.candWireLit[slot];
+                            float ca, cs, crSIn = 0.0f;
+                            if (wl >= 0) {
+                                readLit(wl, ca, cs);
+                            } else {
+                                int nG = prob.candNumGates[slot];
+                                float locA[kGradMaxSubGates], locS[kGradMaxSubGates];
+                                for (int g = 0; g < nG; ++g) {
+                                    const SubGate & sg = prob.candSubGates[slot * kGradMaxSubGates + g];
+                                    float a0, s0, a1, s1;
+                                    if (sg.src0 >= 0) readLit(sg.src0, a0, s0); else { int p = -1 - sg.src0; a0 = locA[p]; s0 = locS[p]; }
+                                    if (sg.src1 >= 0) readLit(sg.src1, a1, s1); else { int p = -1 - sg.src1; a1 = locA[p]; s1 = locS[p]; }
+                                    float wa0, wa1, ws0, ws1;
+                                    float aIn = lse2W(a0, a1, gamma, wa0, wa1);
+                                    float sIn = lse2W(s0, s1, gammaS, ws0, ws1);
+                                    candFwdW[(slot * kGradMaxSubGates + g) * 2 + 0] = wa0;
+                                    candFwdW[(slot * kGradMaxSubGates + g) * 2 + 1] = ws0;
+                                    float gLd = (g == nG - 1) ? ld : sg.load;
+                                    locA[g] = aIn + 1.0f + alpha * gLd * (1.0f + beta * sIn);
+                                    locS[g] = gLd;
+                                    if (g == nG - 1) crSIn = sIn;
+                                }
+                                ca = locA[nG - 1]; cs = locS[nG - 1];
+                            }
+                            candArr[slot] = ca; candOutSlew[slot] = cs; candRootInSlew[slot] = crSIn;
+                            mixA += pk * ca; mixS += pk * cs;
+                        }
+                        arr[id] = mixA; slew[id] = mixS; slewIn[id] = 0.0f;
+                    }
+                }
+            }
+
+            // 3. PO loss + PO grad
+            float maxPo = -1e30f;
+            for (int i = 0; i < nPOs; ++i) {
+                float a, s; readLit(outs[i], a, s);
+                poArr[i] = a; if (a > maxPo) maxPo = a;
+            }
+            if (t == 1) {
+                int nc = 0;
+                for (int i = 0; i < nPOs; ++i) if (poArr[i] >= tTarget - gamma) nc++;
+                poNorm = static_cast<float>(std::max(1, nc));
+            }
+            double sumExp = 0.0, tnsSum = 0.0;
+            for (int i = 0; i < nPOs; ++i) {
+                sumExp += std::exp(static_cast<double>(poArr[i] - maxPo) / gamma);
+                tnsSum += spF(poArr[i] - tTarget, gamma);
+            }
+            double wns = static_cast<double>(maxPo) + gamma * std::log(sumExp);
+            double loss = (t2 * wns + t1 * (tnsSum / poNorm)) / depth0;
+            if (t == 1) stats.initLoss = loss;
+            if (t == T) stats.finalLoss = loss;
+
+            std::fill(gArr.begin(), gArr.end(), 0.0f);
+            std::fill(gSlew.begin(), gSlew.end(), 0.0f);
+            std::fill(gPiNegArr.begin(), gPiNegArr.end(), 0.0f);
+            std::fill(gPiNegSlew.begin(), gPiNegSlew.end(), 0.0f);
+            for (int i = 0; i < nPOs; ++i) {
+                float wWns = static_cast<float>(std::exp(static_cast<double>(poArr[i] - maxPo) / gamma) / sumExp);
+                float wTns = sigF(poArr[i] - tTarget, gamma) / poNorm;
+                float dLda = (t2 * wWns + t1 * wTns) / depth0;
+                int u = outs[i] >> 1;
+                if (u > nPIs) gArr[u] += dLda;
+                else if (u >= 1 && piPhaseAware && (outs[i] & 1)) gPiNegArr[u] += dLda;
+            }
+
+            // 4. Reverse levelized Path 1 backward
+            for (int l = maxLv; l >= 1; --l) {
+                int sId = lvOff[l], cnt = lvOff[l + 1] - sId;
+                if (cnt <= 0) continue;
+                bool usePar = (nThreads > 1 && cnt >= 256);
+                if (usePar) {
+                    for (int th = 0; th < nThreads; ++th) {
+                        std::fill(tlGArr[th].begin(), tlGArr[th].end(), 0.0f);
+                        std::fill(tlGSlew[th].begin(), tlGSlew[th].end(), 0.0f);
+                        std::fill(tlGPiA[th].begin(), tlGPiA[th].end(), 0.0f);
+                        std::fill(tlGPiS[th].begin(), tlGPiS[th].end(), 0.0f);
+                    }
+                }
+#ifdef _OPENMP
+#pragma omp parallel if(usePar)
+#endif
+                {
+                    int tid = 0;
+#ifdef _OPENMP
+                    tid = omp_get_thread_num();
+#endif
+                    auto & dstGA = usePar ? tlGArr[tid] : gArr;
+                    auto & dstGS = usePar ? tlGSlew[tid] : gSlew;
+                    auto & dstPA = usePar ? tlGPiA[tid] : gPiNegArr;
+                    auto & dstPS = usePar ? tlGPiS[tid] : gPiNegSlew;
+                    auto addG = [&](int lit, float da, float ds) {
+                        int u = lit >> 1;
+                        if (u == 0) return;
+                        if (u <= nPIs) {
+                            if (piPhaseAware && (lit & 1)) { dstPA[u] += da; dstPS[u] += ds; }
+                        } else { dstGA[u] += da; dstGS[u] += ds; }
+                    };
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                    for (int idx = 0; idx < cnt; ++idx) {
+                        int id = sId + idx;
+                        float ga = gArr[id], gs = gSlew[id];
+                        if (ga == 0.0f && gs == 0.0f) continue;
+                        int regIdx = prob.isRegionRoot[id];
+                        float ld = ldSmooth(expFo[id]);
+                        if (regIdx < 0) {
+                            float wa0 = fwdW[id * 4 + 0], wa1 = fwdW[id * 4 + 1];
+                            float ws0 = fwdW[id * 4 + 2], ws1 = fwdW[id * 4 + 3];
+                            float cS = ga * alpha * beta * ld;
+                            addG(f0[id], ga * wa0, cS * ws0);
+                            addG(f1[id], ga * wa1, cS * ws1);
+                        } else {
+                            int K = prob.candCount[regIdx], base = regIdx * kGradMaxK;
+                            for (int k = 0; k < K; ++k) {
+                                int slot = base + k;
+                                float pk = probArr[slot];
+                                if (pk == 0.0f) continue;
+                                int wl = prob.candWireLit[slot];
+                                if (wl >= 0) {
+                                    addG(wl, ga * pk, gs * pk);
+                                } else {
+                                    int nG = prob.candNumGates[slot];
+                                    float daL[kGradMaxSubGates], dsL[kGradMaxSubGates];
+                                    for (int g = 0; g < nG; ++g) { daL[g] = 0.0f; dsL[g] = 0.0f; }
+                                    daL[nG - 1] = ga * pk;
+                                    for (int g = nG - 1; g >= 0; --g) {
+                                        float dgA = daL[g];
+                                        if (dgA == 0.0f) continue;
+                                        const SubGate & sg = prob.candSubGates[slot * kGradMaxSubGates + g];
+                                        float wa0 = candFwdW[(slot * kGradMaxSubGates + g) * 2 + 0];
+                                        float ws0 = candFwdW[(slot * kGradMaxSubGates + g) * 2 + 1];
+                                        float gLd = (g == nG - 1) ? ld : sg.load;
+                                        float cS = dgA * alpha * beta * gLd;
+                                        if (sg.src0 >= 0) addG(sg.src0, dgA * wa0, cS * ws0);
+                                        else { int p = -1 - sg.src0; daL[p] += dgA * wa0; dsL[p] += cS * ws0; }
+                                        if (sg.src1 >= 0) addG(sg.src1, dgA * (1.0f - wa0), cS * (1.0f - ws0));
+                                        else { int p = -1 - sg.src1; daL[p] += dgA * (1.0f - wa0); dsL[p] += cS * (1.0f - ws0); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (usePar) {
+                    int prevMax = lvOff[l];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                    for (int u = 1; u < prevMax; ++u) {
+                        float sa = gArr[u], ss = gSlew[u];
+                        for (int th = 0; th < nThreads; ++th) { sa += tlGArr[th][u]; ss += tlGSlew[th][u]; }
+                        gArr[u] = sa; gSlew[u] = ss;
+                    }
+                    for (int u = 1; u <= nPIs; ++u) {
+                        for (int th = 0; th < nThreads; ++th) {
+                            gPiNegArr[u] += tlGPiA[th][u];
+                            gPiNegSlew[u] += tlGPiS[th][u];
+                        }
+                    }
+                }
+            }
+
+            // 5. Path 2 fanout gradient
+            if (params.noFoGrad) {
+                std::fill(gFo.begin(), gFo.end(), 0.0f);
+            } else {
+                const float invV0 = 1.0f / static_cast<float>(nNodes);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(nObjs >= 256)
+#endif
+                for (int u = 1; u < nObjs; ++u) {
+                    float ef = expFo[u];
+                    float sig = ldDeriv(ef);
+                    float bU = std::max(static_cast<float>(prob.foBase[u]), foIncTh);
+                    float reg = (foIncLam > 0.0f) ? (foIncLam * invV0 * sigF(ef - bU, tauFo)) : 0.0f;
+                    if (u <= nPIs) {
+                        gFo[u] = piPhaseAware ? (sig * (gPiNegArr[u] * piAlpha + gPiNegSlew[u]) + reg) : 0.0f;
+                    } else {
+                        int regIdx = prob.isRegionRoot[u];
+                        if (regIdx < 0) {
+                            gFo[u] = sig * (gArr[u] * alpha * (1.0f + beta * slewIn[u]) + gSlew[u]) + reg;
+                        } else {
+                            int K = prob.candCount[regIdx], base = regIdx * kGradMaxK;
+                            float sumW = 0.0f;
+                            for (int k = 0; k < K; ++k) {
+                                int slot = base + k;
+                                if (prob.candWireLit[slot] < 0) {
+                                    sumW += probArr[slot] * (gArr[u] * alpha * (1.0f + beta * candRootInSlew[slot]) + gSlew[u]);
+                                }
+                            }
+                            gFo[u] = sig * sumW + reg;
+                        }
+                    }
+                }
+            }
+
+            // 6. Region grad + clipped Adam
+            const float invV0 = 1.0f / static_cast<float>(nNodes);
+            const float b1 = 0.9f, b2 = 0.999f, epsA = 1e-8f;
+            const float bc1 = 1.0f - std::pow(b1, static_cast<float>(t));
+            const float bc2 = 1.0f - std::pow(b2, static_cast<float>(t));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(M >= 256)
+#endif
+            for (int m = 0; m < M; ++m) {
+                int r = prob.regionRoot[m], K = prob.candCount[m], base = m * kGradMaxK;
+                float gaR = gArr[r], gsR = gSlew[r];
+                float gp[kGradMaxK];
+                float dotPG = 0.0f;
+                for (int k = 0; k < K; ++k) {
+                    int slot = base + k;
+                    float g = gaR * candArr[slot] + gsR * candOutSlew[slot];
+                    if (k > 0) {
+                        for (int e = prob.foDeltaOffset[slot]; e < prob.foDeltaOffset[slot + 1]; ++e) {
+                            g += gFo[prob.foDeltaNode[e]] * static_cast<float>(prob.foDeltaVal[e]);
+                        }
+                        g += lamArea * invV0 * prob.candDeltaArea[slot];
+                    }
+                    g -= 2.0f * discLam * invV0 * probArr[slot];
+                    gp[k] = g;
+                    dotPG += probArr[slot] * g;
+                }
+                for (int k = 0; k < K; ++k) {
+                    int slot = base + k;
+                    float gz = (probArr[slot] / tauP) * (gp[k] - dotPG);
+                    gLogits[slot] = gz;
+                    float mv = b1 * adamM[slot] + (1.0f - b1) * gz;
+                    float vv = b2 * adamV[slot] + (1.0f - b2) * gz * gz;
+                    adamM[slot] = mv; adamV[slot] = vv;
+                    float upd = lr * (mv / bc1) / (std::sqrt(vv / bc2) + epsA);
+                    if (upd > stepClip) upd = stepClip;
+                    if (upd < -stepClip) upd = -stepClip;
+                    logits[slot] -= upd;
+                }
+            }
+        }
+    }
+
+    // Final probabilities
+    double sumMaxP = 0.0;
+    for (int m = 0; m < M; ++m) {
+        int K = prob.candCount[m], base = m * kGradMaxK;
+        float mx = logits[base];
+        for (int k = 1; k < K; ++k) if (logits[base + k] > mx) mx = logits[base + k];
+        float sumE = 0.0f;
+        for (int k = 0; k < K; ++k) { probArr[base + k] = std::exp((logits[base + k] - mx) / lastTauP); sumE += probArr[base + k]; }
+        float mp = 0.0f;
+        for (int k = 0; k < K; ++k) { probArr[base + k] /= sumE; if (probArr[base + k] > mp) mp = probArr[base + k]; }
+        sumMaxP += mp;
+    }
+    stats.avgMaxProb = static_cast<float>(sumMaxP / static_cast<double>(M));
+
+    auto tLoop1 = std::chrono::steady_clock::now();
+    stats.msGradLoop = std::chrono::duration<double, std::milli>(tLoop1 - tLoop0).count();
+
+    // Multi-threshold discrete search on CPU
+    std::vector<float> thetas;
+    if (!params.menuGreedy) {
+        std::stringstream ss(params.gradThetas);
+        std::string tok;
+        while (std::getline(ss, tok, ',')) {
+            if (!tok.empty()) {
+                try { float v = std::stof(tok); if (std::isfinite(v)) thetas.push_back(v); } catch (...) {}
+            }
+        }
+        if (thetas.empty()) thetas = {0.35f, 0.50f, 0.65f, 0.75f, 0.85f, 0.92f, 0.96f, 0.985f};
+    }
+
+    auto readLitHard = [&](int lit, float & aOut, float & sOut) {
+        int u = lit >> 1;
+        if (u == 0) { aOut = 0.0f; sOut = 0.0f; return; }
+        if (u <= nPIs) {
+            if (piPhaseAware && (lit & 1)) { float ld = ldHard(expFo[u]); aOut = piAlpha * ld; sOut = ld; }
+            else { aOut = 0.0f; sOut = 0.0f; }
+            return;
+        }
+        aOut = arr[u]; sOut = slew[u];
+    };
+    auto evalHardCPU = [&](const std::vector<int> & choices, int & outDa) -> float {
+        int hDa = 0;
+        for (int u = 0; u < nObjs; ++u) expFo[u] = static_cast<float>(prob.foBase[u]);
+        for (int m = 0; m < M; ++m) {
+            int ck = choices[m];
+            if (ck > 0) {
+                int slot = m * kGradMaxK + ck;
+                hDa += prob.candDeltaAnd[slot];
+                for (int e = prob.foDeltaOffset[slot]; e < prob.foDeltaOffset[slot + 1]; ++e) {
+                    expFo[prob.foDeltaNode[e]] += static_cast<float>(prob.foDeltaVal[e]);
+                }
+            }
+        }
+        for (int l = 1; l <= maxLv; ++l) {
+            int sId = lvOff[l], cnt = lvOff[l + 1] - sId;
+            if (cnt <= 0) continue;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(cnt >= 256)
+#endif
+            for (int idx = 0; idx < cnt; ++idx) {
+                int id = sId + idx;
+                int regIdx = prob.isRegionRoot[id];
+                float ld = ldHard(expFo[id]);
+                if (regIdx < 0) {
+                    float a0, s0, a1, s1;
+                    readLitHard(f0[id], a0, s0); readLitHard(f1[id], a1, s1);
+                    float sIn = s0 >= s1 ? s0 : s1;
+                    arr[id] = (a0 >= a1 ? a0 : a1) + 1.0f + alpha * ld * (1.0f + beta * sIn);
+                    slew[id] = ld;
+                } else {
+                    int slot = regIdx * kGradMaxK + choices[regIdx];
+                    int wl = prob.candWireLit[slot];
+                    if (wl >= 0) { readLitHard(wl, arr[id], slew[id]); }
+                    else {
+                        int nG = prob.candNumGates[slot];
+                        float locA[kGradMaxSubGates], locS[kGradMaxSubGates];
+                        for (int g = 0; g < nG; ++g) {
+                            const SubGate & sg = prob.candSubGates[slot * kGradMaxSubGates + g];
+                            float a0, s0, a1, s1;
+                            if (sg.src0 >= 0) readLitHard(sg.src0, a0, s0); else { int p = -1 - sg.src0; a0 = locA[p]; s0 = locS[p]; }
+                            if (sg.src1 >= 0) readLitHard(sg.src1, a1, s1); else { int p = -1 - sg.src1; a1 = locA[p]; s1 = locS[p]; }
+                            float sIn = s0 >= s1 ? s0 : s1;
+                            float gLd = (g == nG - 1) ? ld : sg.load;
+                            locA[g] = (a0 >= a1 ? a0 : a1) + 1.0f + alpha * gLd * (1.0f + beta * sIn);
+                            locS[g] = gLd;
+                        }
+                        arr[id] = locA[nG - 1]; slew[id] = locS[nG - 1];
+                    }
+                }
+            }
+        }
+        float dHard = 0.0f;
+        for (int i = 0; i < nPOs; ++i) {
+            float a, s; readLitHard(outs[i], a, s);
+            if (i == 0 || a > dHard) dHard = a;
+        }
+        outDa = hDa;
+        return dHard;
+    };
+
+    std::vector<int> tmpChoices(M, 0);
+    auto keepProp = [&](float th, float dPre, float dPost, int da, int raw, int rej) {
+        if (raw == rej || !std::isfinite(dPost) || dPost > depth0 + 1e-3f) return;
+        float sc = discreteScore(dPost, depth0, da, nNodes, wTotal);
+        if (!std::isfinite(sc) || sc >= -1e-7f) return;
+        for (const auto & p0 : stats.proposals) if (p0.choices == tmpChoices) return;
+        auto pos = std::find_if(stats.proposals.begin(), stats.proposals.end(),
+                                [&](const DiscProposal & p0) { return sc < p0.score - 1e-7f; });
+        if (pos == stats.proposals.end() && static_cast<int>(stats.proposals.size()) >= params.rebuildTopK) return;
+        stats.proposals.insert(pos, {tmpChoices, sc, th, dPre, dPost, raw, rej});
+        if (static_cast<int>(stats.proposals.size()) > params.rebuildTopK) stats.proposals.pop_back();
+    };
+
+    for (float th : thetas) {
+        int rawCnt = 0;
+        for (int m = 0; m < M; ++m) {
+            int K = prob.candCount[m], base = m * kGradMaxK;
+            int bestK = 0; float bestP = th;
+            for (int k = 1; k < K; ++k) if (probArr[base + k] >= bestP) { bestP = probArr[base + k]; bestK = k; }
+            tmpChoices[m] = bestK;
+            if (bestK > 0) rawCnt++;
+        }
+        if (rawCnt == 0) continue;
+        int daPre = 0; float dPre = evalHardCPU(tmpChoices, daPre);
+        int rejCnt = 0, hDa = daPre; float dPost = dPre;
+        if (guardFn) { rejCnt = guardFn(tmpChoices, probArr); if (rejCnt > 0) dPost = evalHardCPU(tmpChoices, hDa); }
+        keepProp(th, dPre, dPost, hDa, rawCnt, rejCnt);
+    }
+
+    auto tLoop2 = std::chrono::steady_clock::now();
+    stats.msDiscSearch = std::chrono::duration<double, std::milli>(tLoop2 - tLoop1).count();
     return stats;
 }
 

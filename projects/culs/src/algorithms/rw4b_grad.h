@@ -68,9 +68,9 @@ struct DiscProposal {
     int rejected;
 };
 
-inline float discreteScore(float delay, float baseline, int deltaAnd, int nNodes, float delayWeight) {
+inline float discreteScore(float delay, float baseline, int deltaAnd, int nNodes, float delayWeight, float areaWeight = 1.0f) {
     return delayWeight * ((delay - baseline) / baseline) +
-           static_cast<float>(deltaAnd) / static_cast<float>(nNodes);
+           areaWeight * (static_cast<float>(deltaAnd) / static_cast<float>(nNodes));
 }
 
 struct GradSolveStats {
@@ -82,6 +82,7 @@ struct GradSolveStats {
     double finalLoss = 0.0;
     float avgMaxProb = 0.0f;
     std::vector<DiscProposal> proposals;
+    std::vector<DiscProposal> backupProposals; // A2: independent pure-gradient high-theta backup queue
     double msGradLoop = 0.0;
     double msDiscSearch = 0.0;
 };
@@ -89,6 +90,8 @@ struct GradSolveStats {
 using DiscGuardFn = std::function<int(std::vector<int> & choices, const std::vector<float> & hProb)>;
 
 GradSolveStats solveJointGradGPU(const GradProblem & prob, const Rw4BParams & params,
+                                 const DiscGuardFn & guardFn = nullptr);
+GradSolveStats solveJointGradCPU(const GradProblem & prob, const Rw4BParams & params,
                                  const DiscGuardFn & guardFn = nullptr);
 
 } // namespace rw4b

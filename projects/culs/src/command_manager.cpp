@@ -5,6 +5,7 @@
 #include <string>
 #include "CLI11.hpp"
 #include "command_manager.h"
+#include "algorithms/rw4b.h"
 #include "misc/string_utils.h"
 #include "algorithms/gate3a.h"
 #include "algorithms/gate3c.h"
@@ -139,6 +140,14 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     bool techAreaCal = false;
     float etaCut = 0.25f;
     bool gradTrace = false;
+    float maxCumAreaInc = 0.0f;
+    bool gradHighThetaBackup = false;
+    bool outerDualSlope = false;
+    bool fixWarmBest = false;
+    bool offCritAreaPass = false;
+    bool flowPreBal = false;
+    bool flowPostRfz = false;
+    bool cpuGrad = false;
 
     CLI::App parser("Perform GPU fanout-aware global sensitivity 4B rewrite");
     parser.add_option("-r", rounds, descWithDefault("number of rounds", rounds));
@@ -178,6 +187,14 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_flag("--tech-area-cal", techAreaCal, descWithDefault("Stage B: offline ASAP7 4-cut NPN template area calibration", techAreaCal));
     parser.add_option("--eta-cut", etaCut, descWithDefault("Stage B: cut-leaf expansion penalty eta_cut", etaCut));
     parser.add_flag("--grad-trace", gradTrace, "Stage B: report fixed-objective metrics during gradient optimization");
+    parser.add_option("--max-cum-area-inc", maxCumAreaInc, descWithDefault("Stage B v5 A1: cumulative AND cap relative to entry N0 (0=off)", maxCumAreaInc));
+    parser.add_flag("--grad-high-theta-backup", gradHighThetaBackup, descWithDefault("Stage B v5 A2: independent pure-gradient high-theta backup queue", gradHighThetaBackup));
+    parser.add_flag("--outer-dual-slope", outerDualSlope, descWithDefault("Stage B v5 A3: unify outer forward/menu/guard with dual-slope load", outerDualSlope));
+    parser.add_flag("--fix-warm-best", fixWarmBest, descWithDefault("Stage B v5 A3-wb: re-select warm-best after wire-fold pruning", fixWarmBest));
+    parser.add_flag("--off-crit-area-pass", offCritAreaPass, descWithDefault("Stage B v5 A4: 1-pass off-critical 4-cut area recovery", offCritAreaPass));
+    parser.add_flag("--flow-pre-bal", flowPreBal, descWithDefault("Stage B v5 Flow: guarded pure-GPU balance before rw4b", flowPreBal));
+    parser.add_flag("--flow-post-rfz", flowPostRfz, descWithDefault("Stage B v5 Flow: guarded pure-GPU refactor -m -z after rw4b", flowPostRfz));
+    parser.add_flag("--cpu-grad", cpuGrad, descWithDefault("Stage B v5 Phase 3: same-algorithm OpenMP CPU joint-grad solver", cpuGrad));
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));
     parser.add_flag("-m", structMacro, descWithDefault("v3-gated GPU struct macro {orig,bal,rfz,bal_rfz}", structMacro));
     parser.add_flag("--no-budget", noBudget, descWithDefault("disable slack_other hard fanout budget guard", noBudget));
@@ -196,16 +213,73 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
         !std::isfinite(foDriveKnee) || foDriveKnee < 1.0f ||
         !std::isfinite(foLowWeight) || foLowWeight < 0.0f || foLowWeight > 1.0f ||
         !std::isfinite(etaCut) || etaCut < 0.0f ||
+        !std::isfinite(maxCumAreaInc) || maxCumAreaInc < 0.0f ||
         !std::isfinite(fanoutAlpha) || !std::isfinite(piFanoutAlpha) || !std::isfinite(slewBeta)) {
         fprintf(stderr, "rw4b: invalid non-finite or out-of-range numerical parameter\n");
         return 1;
     }
 
     int macroMode = structMacro ? 2 : (condBalance ? 1 : 0);
-    aigman.rw4b(rounds, fanoutAlpha, piFanoutAlpha, slewBeta, lamArea, macroMode, noBudget, legacyV1, foCap,
-                !noAdp, adpW, slackKappa, jointGrad, gradSteps, gradCheck, tnsRho, discLam, gradLr, foIncLam, foIncTh,
-                noFoGrad, deterministic, gradLamArea, gradZ0, gradTauPFinal, gradStepClip, gradTauFo, gradThetas, gradOptim, stageAFallback, menuGreedy,
-                rebuildTopK, gradTrace, rebuildTopKMode, foDriveKnee, foLowWeight, techAreaCal, etaCut);
+    rw4b::Rw4BParams p;
+    p.rounds = rounds;
+    p.fanoutAlpha = fanoutAlpha;
+    p.piFanoutAlpha = piFanoutAlpha;
+    p.slewBeta = slewBeta;
+    p.lamArea = lamArea;
+    p.macroMode = macroMode;
+    p.foCap = foCap;
+    p.adpScore = !noAdp;
+    p.adpW = adpW;
+    p.slackKappa = slackKappa;
+    p.jointGrad = jointGrad;
+    p.gradSteps = gradSteps;
+    p.gradCheck = gradCheck;
+    p.tnsRho = tnsRho;
+    p.discLam = discLam;
+    p.gradLr = gradLr;
+    p.foIncLam = foIncLam;
+    p.foIncTh = foIncTh;
+    p.noFoGrad = noFoGrad;
+    p.deterministic = deterministic;
+    p.gradLamArea = gradLamArea;
+    p.gradZ0 = gradZ0;
+    p.gradTauPFinal = gradTauPFinal;
+    p.gradStepClip = gradStepClip;
+    p.gradTauFo = gradTauFo;
+    p.gradThetas = gradThetas;
+    p.gradOptim = gradOptim;
+    p.stageAFallback = stageAFallback;
+    p.menuGreedy = menuGreedy;
+    p.rebuildTopK = rebuildTopK;
+    p.gradTrace = gradTrace;
+    p.rebuildTopKMode = rebuildTopKMode;
+    p.foDriveKnee = foDriveKnee;
+    p.foLowWeight = foLowWeight;
+    p.techAreaCal = techAreaCal;
+    p.etaCut = etaCut;
+    p.maxCumAreaInc = maxCumAreaInc;
+    p.gradHighThetaBackup = gradHighThetaBackup;
+    p.outerDualSlope = outerDualSlope;
+    p.fixWarmBest = fixWarmBest;
+    p.offCritAreaPass = offCritAreaPass;
+    p.flowPreBal = flowPreBal;
+    p.flowPostRfz = flowPostRfz;
+    p.cpuGrad = cpuGrad;
+    p.verbose = aigman.verbose;
+    if (legacyV1) {
+        p.piPhaseAware = false;
+        p.piFanoutAlpha = 0.0f;
+        p.slewBeta = 0.0f;
+        p.strashAware = false;
+        p.fanoutBudget = false;
+        p.perRootK = 1;
+        p.adpScore = false;
+    } else if (noBudget) {
+        p.fanoutBudget = false;
+    }
+    if (aigman.nNodes > 0) {
+        rw4b::runRw4B(aigman, p);
+    }
     return 0;
 }
 

@@ -187,6 +187,7 @@ else()
     # standalone executable
     message("Building in standalone mode ...")
     project(gpuls C CXX CUDA)
+    find_package(OpenMP)
 
     add_executable(gpuls ${GPULS_CPU_SOURCES} ${GPULS_GPU_SOURCES})
 
@@ -195,4 +196,9 @@ else()
     target_include_directories(gpuls PRIVATE "include") # header only libraries
 
     target_compile_options(gpuls PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:${GPULS_CUDA_FLAGS}>)
+    target_compile_options(gpuls PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3>)
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(gpuls PRIVATE OpenMP::OpenMP_CXX)
+        target_compile_options(gpuls PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
+    endif()
 endif()

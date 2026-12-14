@@ -74,6 +74,12 @@ struct TableNode4B {
 
 __device__ inline float loadF(int fo) { return fo > 1 ? static_cast<float>(fo - 1) : 0.0f; }
 __device__ inline int loadI(int fo) { return fo > 1 ? (fo - 1) : 0; }
+__device__ __host__ inline float loadDualF(int fo, float fDrive, float wLow) {
+    float f = static_cast<float>(fo);
+    float h1 = f > 1.0f ? (f - 1.0f) : 0.0f;
+    float h2 = f > fDrive ? (f - fDrive) : 0.0f;
+    return wLow * h1 + (1.0f - wLow) * h2;
+}
 __device__ inline int64_t hqI(int x, int pivot) {
     int64_t h = static_cast<int64_t>(x) - static_cast<int64_t>(pivot);
     return h > 0 ? h * h : 0;
@@ -131,7 +137,7 @@ __global__ void countRefsKernel(const int * d_f0, const int * d_f1, const int * 
 }
 
 __global__ void initPIsKernel(int nPIs, const int * d_fo, const int * d_negFo,
-                              float piAlpha, bool piPhaseAware,
+                              float piAlpha, bool piPhaseAware, float fDrive, float wLow,
                               float * d_arr, float * d_gateDelay, float * d_negExtra,
                               float * d_outSlew, float * d_negSlew) {
     int id = blockIdx.x * blockDim.x + threadIdx.x;
@@ -146,13 +152,13 @@ __global__ void initPIsKernel(int nPIs, const int * d_fo, const int * d_negFo,
     if (id <= nPIs) {
         d_outSlew[id] = 0.0f;
         if (piPhaseAware) {
-            float ln = loadF(d_negFo[id]);
+            float ln = loadDualF(d_negFo[id], fDrive, wLow);
             d_gateDelay[id] = 0.0f;
             d_arr[id] = 0.0f;
             d_negExtra[id] = piAlpha * ln;
             d_negSlew[id] = ln;
         } else {
-            float l = loadF(d_fo[id]);
+            float l = loadDualF(d_fo[id], fDrive, wLow);
             d_gateDelay[id] = piAlpha * l;
             d_arr[id] = piAlpha * l;
             if (d_negExtra) d_negExtra[id] = 0.0f;
@@ -163,7 +169,7 @@ __global__ void initPIsKernel(int nPIs, const int * d_fo, const int * d_negFo,
 
 __global__ void propagateForwardLevelKernel(int startId, int count, int nPIs,
                                             const int * d_f0, const int * d_f1, const int * d_fo,
-                                            float alpha, float beta, bool piPhaseAware,
+                                            float alpha, float beta, bool piPhaseAware, float fDrive, float wLow,
                                             const float * d_negExtra, const float * d_negSlew,
                                             float * d_arr, float * d_gateDelay, float * d_outSlew,
                                             float * d_slewIn, int * d_slewArg) {
@@ -171,7 +177,7 @@ __global__ void propagateForwardLevelKernel(int startId, int count, int nPIs,
     if (idx >= count) return;
     int id = startId + idx;
     int l0 = d_f0[id], l1 = d_f1[id];
-    float ld = loadF(d_fo[id]);
+    float ld = loadDualF(d_fo[id], fDrive, wLow);
     float d;
     if (beta > 0.0f) {
         float s0 = edgeSlew(l0, nPIs, d_outSlew, d_negSlew, piPhaseAware);
@@ -268,6 +274,7 @@ __global__ void propagateSensLevelKernel(int startId, int count, float tau,
 }
 
 __global__ void slewCouplingKernel(int nPIs, int nObjs, float alpha, float beta, bool piPhaseAware,
+                                   float fDrive, float wLow,
                                    const int * d_f0, const int * d_f1, const int * d_fo,
                                    const int * d_slewArg, const float * d_sens,
                                    float * d_slewCoef, float * d_slewCoefNeg) {
@@ -277,7 +284,7 @@ __global__ void slewCouplingKernel(int nPIs, int nObjs, float alpha, float beta,
     int g = nPIs + 1 + idx;
     float s = d_sens[g];
     if (s == 0.0f) return;
-    float ld = loadF(d_fo[g]);
+    float ld = loadDualF(d_fo[g], fDrive, wLow);
     if (ld == 0.0f) return;
     int arg = d_slewArg[g];
     if (arg < 0) return;
@@ -1179,7 +1186,7 @@ __global__ void evaluateNode4BMenuKernel(
     const Cut4B * d_cuts, const rw::Library * lib, const TableNode4B * d_ht,
     float alpha, float piAlpha, float beta, float regW, int pivot, float tau,
     float budgetTol, bool piPhaseAware, bool strashAware, bool fanoutBudget,
-    float adpW, float tnsRho,
+    float adpW, float tnsRho, float fDrive, float wLow,
     MenuSlot * d_menuOut) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     int nNodes = nObjs - nPIs - 1;
@@ -1436,7 +1443,7 @@ __global__ void evaluateNode4BMenuKernel(
             if (!inVision && da > 0) continue; // Module 1.1 stratified filter
 
             float leafDd[4] = {0, 0, 0, 0};
-            int leafDl[4] = {0, 0, 0, 0};
+            float leafDl[4] = {0, 0, 0, 0};
             float side = 0.0f, reg = 0.0f, slewCost = 0.0f, posFoInc = 0.0f;
             float effTol = (da > 0 && inVision) ? (budgetTol + 0.25f * tau) : budgetTol;
             bool budgetOk = true;
@@ -1452,8 +1459,8 @@ __global__ void evaluateNode4BMenuKernel(
                 int baseCnt = negOnly ? d_negFo[lf] : d_fo[lf];
                 int newCnt = baseCnt + dfo;
                 if (newCnt < 0) newCnt = 0;
-                int dl = loadI(newCnt) - loadI(baseCnt);
-                float dd = coef * static_cast<float>(dl);
+                float dl = loadDualF(newCnt, fDrive, wLow) - loadDualF(baseCnt, fDrive, wLow);
+                float dd = coef * dl;
                 if (fanoutBudget && dd > 1e-6f && !(newCnt <= pivot && dd <= 0.5f)) {
                     float so = querySlackOtherDev(
                         lf, negOnly, nObjs, depth, piPhaseAware, remIds, remCnt,
@@ -1467,9 +1474,9 @@ __global__ void evaluateNode4BMenuKernel(
                 leafDl[i] = dl;
                 side += sensOther[i] * dd;
                 if (regW > 0.0f) reg += regW * static_cast<float>(hqI(newCnt, pivot) - hqI(baseCnt, pivot));
-                if (beta > 0.0f && dl != 0) {
+                if (beta > 0.0f && dl != 0.0f) {
                     float sc = negOnly ? d_slewCoefNeg[lf] : d_slewCoef[lf];
-                    if (sc > 0.0f) slewCost += sc * static_cast<float>(dl);
+                    if (sc > 0.0f) slewCost += sc * dl;
                 }
             }
             if (!budgetOk) continue;
@@ -1480,8 +1487,8 @@ __global__ void evaluateNode4BMenuKernel(
                 float coef = beta > 0.0f ? alpha * (1.0f + beta * d_slewIn[u]) : alpha;
                 int baseCnt = d_fo[u], newCnt = baseCnt + dfo;
                 if (newCnt < 0) newCnt = 0;
-                int dl = loadI(newCnt) - loadI(baseCnt);
-                float dd = coef * static_cast<float>(dl);
+                float dl = loadDualF(newCnt, fDrive, wLow) - loadDualF(baseCnt, fDrive, wLow);
+                float dd = coef * dl;
                 if (fanoutBudget && dd > 1e-6f && !(newCnt <= pivot && dd <= 0.5f)) {
                     float so = querySlackOtherDev(
                         u, false, nObjs, depth, piPhaseAware, remIds, remCnt,
@@ -1493,7 +1500,7 @@ __global__ void evaluateNode4BMenuKernel(
                 }
                 side += d_sens[u] * dd;
                 if (regW > 0.0f) reg += regW * static_cast<float>(hqI(newCnt, pivot) - hqI(baseCnt, pivot));
-                if (beta > 0.0f && dl != 0 && d_slewCoef[u] > 0.0f) slewCost += d_slewCoef[u] * static_cast<float>(dl);
+                if (beta > 0.0f && dl != 0.0f && d_slewCoef[u] > 0.0f) slewCost += d_slewCoef[u] * dl;
             }
             if (!budgetOk) continue;
 
@@ -1503,7 +1510,7 @@ __global__ void evaluateNode4BMenuKernel(
                 else {
                     float a = d_arr[lf] + ((lf <= nPIs && piPhaseAware) ? 0.0f : leafDd[i]);
                     cvMax[i] = a; cvLse[i] = a - nodeLv;
-                    cvSlew[i] = (lf <= nPIs) ? 0.0f : (d_outSlew[lf] + static_cast<float>(leafDl[i]));
+                    cvSlew[i] = (lf <= nPIs) ? 0.0f : (d_outSlew[lf] + leafDl[i]);
                 }
             }
             auto getIn = [&](int en, int ec, float & aOut, float & rOut, float & sOut) {
@@ -1514,19 +1521,24 @@ __global__ void evaluateNode4BMenuKernel(
                         int ph = leavesCompl[en] ^ ec;
                         aOut = d_arr[lf] + (ph ? (d_negExtra[lf] + leafDd[en]) : 0.0f);
                         rOut = aOut - nodeLv;
-                        sOut = ph ? (d_negSlew[lf] + static_cast<float>(leafDl[en])) : 0.0f;
+                        sOut = ph ? (d_negSlew[lf] + leafDl[en]) : 0.0f;
                         return;
                     }
                     aOut = cvMax[en]; rOut = cvLse[en]; sOut = cvSlew[en];
                     return;
                 }
                 if (match[en] != -1) {
-                    int u = match[en], dlU = 0;
-                    for (int t = 0; t < hitCnt; ++t) if (hitIds[t] == u) { dlU = loadI(d_fo[u] + hitDelta[t]) - loadI(d_fo[u]); break; }
+                    int u = match[en];
+                    float dlU = 0.0f;
+                    for (int t = 0; t < hitCnt; ++t) if (hitIds[t] == u) {
+                        int nc = d_fo[u] + hitDelta[t]; if (nc < 0) nc = 0;
+                        dlU = loadDualF(nc, fDrive, wLow) - loadDualF(d_fo[u], fDrive, wLow);
+                        break;
+                    }
                     float coef = beta > 0.0f ? alpha * (1.0f + beta * d_slewIn[u]) : alpha;
-                    aOut = d_arr[u] + coef * static_cast<float>(dlU);
+                    aOut = d_arr[u] + coef * dlU;
                     rOut = aOut - nodeLv;
-                    sOut = d_outSlew[u] + static_cast<float>(dlU);
+                    sOut = d_outSlew[u] + dlU;
                     return;
                 }
                 aOut = cvMax[en]; rOut = cvLse[en]; sOut = cvSlew[en];
@@ -1542,7 +1554,7 @@ __global__ void evaluateNode4BMenuKernel(
                     getIn(lib->fanin0[cls][j - 4], lib->isC0[cls][j - 4], a0, r0, s0);
                     getIn(lib->fanin1[cls][j - 4], lib->isC1[cls][j - 4], a1, r1, s1);
                     float sIn = s0 >= s1 ? s0 : s1;
-                    float ld = (j == rt) ? loadF(rootFo) : loadF(eFo[j]);
+                    float ld = (j == rt) ? loadDualF(rootFo, fDrive, wLow) : loadDualF(eFo[j], fDrive, wLow);
                     float gd = (beta > 0.0f) ? (1.0f + alpha * ld * (1.0f + beta * sIn))
                                              : ((j == rt) ? d_gateDelay[root] : (1.0f + alpha * ld));
                     cvMax[j] = gd + (a0 >= a1 ? a0 : a1);
@@ -2189,6 +2201,76 @@ static float computeHostHardDelay(int nPIs, int nPOs,
     return maxPo;
 }
 
+static bool guardedBalanceDualSlope(AIGMan & aigman, const Rw4BParams & params, int entryNodes) {
+    if (aigman.deviceAllocated) { aigman.toHost(); aigman.clearDevice(); }
+    if (aigman.nNodes <= 0) return false;
+    std::vector<int> bakF0(aigman.pFanin0, aigman.pFanin0 + aigman.nObjs);
+    std::vector<int> bakF1(aigman.pFanin1, aigman.pFanin1 + aigman.nObjs);
+    std::vector<int> bakOuts(aigman.pOuts, aigman.pOuts + aigman.nPOs);
+    int oldNodes = aigman.nNodes;
+    float d0 = computeHostHardDelay(aigman.nPIs, aigman.nPOs, bakF0, bakF1, bakOuts, params);
+
+    int savedVerb = aigman.verbose;
+    aigman.verbose = 0;
+    aigman.balance(1, true);
+    aigman.verbose = savedVerb;
+    if (aigman.deviceAllocated) { aigman.toHost(); aigman.clearDevice(); }
+
+    std::vector<int> newF0(aigman.pFanin0, aigman.pFanin0 + aigman.nObjs);
+    std::vector<int> newF1(aigman.pFanin1, aigman.pFanin1 + aigman.nObjs);
+    std::vector<int> newOuts(aigman.pOuts, aigman.pOuts + aigman.nPOs);
+    int newNodes = aigman.nNodes;
+    float d1 = computeHostHardDelay(aigman.nPIs, aigman.nPOs, newF0, newF1, newOuts, params);
+    float tol = 1e-3f * std::max(1.0f, d0);
+    bool capOk = (params.maxCumAreaInc <= 0.0f) ||
+                 (newNodes <= static_cast<int>(std::floor((1.0f + params.maxCumAreaInc) * static_cast<float>(entryNodes))));
+    bool accept = std::isfinite(d1) && capOk &&
+                  ((d1 <= d0 - 1e-3f) || (d1 <= d0 + tol && newNodes < oldNodes));
+    if (!accept) {
+        copyHostToAigMan(aigman, aigman.nPIs, aigman.nPOs, bakF0, bakF1, bakOuts);
+    }
+    if (params.verbose >= 1) {
+        printf("rw4b [flow_pre_bal]: D=%.2f->%.2f ands=%d->%d -> %s\n",
+               d0, d1, oldNodes, newNodes, accept ? "ACCEPT" : "REJECT");
+    }
+    return accept;
+}
+
+static bool guardedRefactorDualSlope(AIGMan & aigman, const Rw4BParams & params, int entryNodes) {
+    if (aigman.deviceAllocated) { aigman.toHost(); aigman.clearDevice(); }
+    if (aigman.nNodes <= 0) return false;
+    std::vector<int> bakF0(aigman.pFanin0, aigman.pFanin0 + aigman.nObjs);
+    std::vector<int> bakF1(aigman.pFanin1, aigman.pFanin1 + aigman.nObjs);
+    std::vector<int> bakOuts(aigman.pOuts, aigman.pOuts + aigman.nPOs);
+    int oldNodes = aigman.nNodes;
+    float d0 = computeHostHardDelay(aigman.nPIs, aigman.nPOs, bakF0, bakF1, bakOuts, params);
+
+    int savedVerb = aigman.verbose;
+    aigman.verbose = 0;
+    aigman.refactor(true, true, 12);
+    aigman.strash(false, true);
+    aigman.verbose = savedVerb;
+    if (aigman.deviceAllocated) { aigman.toHost(); aigman.clearDevice(); }
+
+    std::vector<int> newF0(aigman.pFanin0, aigman.pFanin0 + aigman.nObjs);
+    std::vector<int> newF1(aigman.pFanin1, aigman.pFanin1 + aigman.nObjs);
+    std::vector<int> newOuts(aigman.pOuts, aigman.pOuts + aigman.nPOs);
+    int newNodes = aigman.nNodes;
+    float d1 = computeHostHardDelay(aigman.nPIs, aigman.nPOs, newF0, newF1, newOuts, params);
+    float tol = 1e-3f * std::max(1.0f, d0);
+    bool capOk = (params.maxCumAreaInc <= 0.0f) ||
+                 (newNodes <= static_cast<int>(std::floor((1.0f + params.maxCumAreaInc) * static_cast<float>(entryNodes))));
+    bool accept = std::isfinite(d1) && capOk && (newNodes < oldNodes) && (d1 <= d0 + tol);
+    if (!accept) {
+        copyHostToAigMan(aigman, aigman.nPIs, aigman.nPOs, bakF0, bakF1, bakOuts);
+    }
+    if (params.verbose >= 1) {
+        printf("rw4b [flow_post_rfz]: D=%.2f->%.2f ands=%d->%d -> %s\n",
+               d0, d1, oldNodes, newNodes, accept ? "ACCEPT" : "REJECT");
+    }
+    return accept;
+}
+
 // ---------------- Main GPU rw4b entry ----------------
 
 void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
@@ -2200,10 +2282,20 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
         aigman.clearDevice();
     }
 
-    if (params.macroMode == 1) {
+    const int entryNodes = aigman.nNodes;
+    double msMacro = 0.0;
+    if (params.flowPreBal) {
+        auto tm0 = std::chrono::steady_clock::now();
+        guardedBalanceDualSlope(aigman, params, entryNodes);
+        msMacro += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
+    } else if (params.macroMode == 1) {
+        auto tm0 = std::chrono::steady_clock::now();
         conditionalBalanceV3(aigman, params, "pre_bal");
+        msMacro += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
     } else if (params.macroMode == 2) {
+        auto tm0 = std::chrono::steady_clock::now();
         selectBestPreMacroGPU(aigman, params);
+        msMacro += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
     }
 
     // Load NPN library once onto GPU
@@ -2218,7 +2310,10 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
     CHECK_CUDA(cudaMemcpy(d_lib, &hLib, sizeof(rw::Library), cudaMemcpyHostToDevice));
 
     const float scales[3] = {1.5f, 1.0f, 0.5f};
+    const float outerFDrive = params.foDriveKnee;
+    const float outerWLow = params.outerDualSlope ? params.foLowWeight : 1.0f;
     double msTiming = 0.0, msEnum = 0.0, msEval = 0.0, msSelectRebuild = 0.0;
+    double msGradTotal = 0.0, msDiscTotal = 0.0, msRebuildTotal = 0.0;
     int totalApplied = 0;
 
     std::vector<int> f0(aigman.pFanin0, aigman.pFanin0 + aigman.nObjs);
@@ -2227,7 +2322,9 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
     int nPIs = aigman.nPIs;
     int nPOs = aigman.nPOs;
 
-    for (int rnd = 0; rnd < params.rounds; ++rnd) {
+    const int totalRounds = params.rounds + ((params.jointGrad && params.offCritAreaPass) ? 1 : 0);
+    for (int rnd = 0; rnd < totalRounds; ++rnd) {
+        const bool isOffCritAreaRound = (params.jointGrad && params.offCritAreaPass && rnd == params.rounds);
         int nObjs = static_cast<int>(f0.size());
         int nNodes = nObjs - nPIs - 1;
         if (nNodes <= 0) break;
@@ -2326,14 +2423,14 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             }
         }
         initPIsKernel<<<(nPIs + 1 + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
-            nPIs, d_fo, d_negFo, params.piFanoutAlpha, params.piPhaseAware,
+            nPIs, d_fo, d_negFo, params.piFanoutAlpha, params.piPhaseAware, outerFDrive, outerWLow,
             d_arr, d_gd, d_negExtra, d_outSlew, d_negSlew);
         for (int l = 1; l <= maxLv; ++l) {
             int cnt = lvOff[l + 1] - lvOff[l];
             if (cnt <= 0) continue;
             propagateForwardLevelKernel<<<(cnt + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
                 lvOff[l], cnt, nPIs, d_f0, d_f1, d_fo, params.fanoutAlpha, params.slewBeta,
-                params.piPhaseAware, d_negExtra, d_negSlew, d_arr, d_gd, d_outSlew, d_slewIn, d_slewArg);
+                params.piPhaseAware, outerFDrive, outerWLow, d_negExtra, d_negSlew, d_arr, d_gd, d_outSlew, d_slewIn, d_slewArg);
         }
 
         // Depth & adaptive tau via GPU sort over PO arrivals
@@ -2413,7 +2510,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 for (int g = nPIs + 1; g < nObjs; ++g) {
                     float s = hSensDet[g];
                     if (s == 0.0f) continue;
-                    float ld = hFoDet[g] > 1 ? static_cast<float>(hFoDet[g] - 1) : 0.0f;
+                    float ld = loadDualF(hFoDet[g], outerFDrive, outerWLow);
                     if (ld == 0.0f) continue;
                     int arg = hSlewArgDet[g];
                     if (arg < 0) continue;
@@ -2432,7 +2529,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             CHECK_CUDA(cudaMemcpy(d_slewCoefNeg, hSlewCoefNegDet.data(), (nPIs + 1) * sizeof(float), cudaMemcpyHostToDevice));
         } else if (params.slewBeta > 0.0f) {
             slewCouplingKernel<<<(nNodes + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
-                nPIs, nObjs, params.fanoutAlpha, params.slewBeta, params.piPhaseAware,
+                nPIs, nObjs, params.fanoutAlpha, params.slewBeta, params.piPhaseAware, outerFDrive, outerWLow,
                 d_f0, d_f1, d_fo, d_slewArg, d_sens, d_slewCoef, d_slewCoefNeg);
         }
         computeConsumerBoundsKernel<<<(nObjs + kBlockSize - 1) / kBlockSize, kBlockSize>>>(
@@ -2475,7 +2572,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 d_arr, d_req, d_gd, d_negExtra, d_outSlew, d_negSlew, d_slewIn, d_sens, d_slewCoef, d_slewCoefNeg,
                 d_top3, d_negTop3, d_cuts, d_lib, d_ht, params.fanoutAlpha, params.piFanoutAlpha, params.slewBeta,
                 params.fanoutReg, params.fanoutPivot, tau, params.budgetTol, params.piPhaseAware, params.strashAware,
-                params.fanoutBudget, params.adpW, params.tnsRho, d_menuOut);
+                params.fanoutBudget, params.adpW, params.tnsRho, outerFDrive, outerWLow, d_menuOut);
             CHECK_CUDA(cudaDeviceSynchronize());
             auto t3 = std::chrono::steady_clock::now();
             msEval += std::chrono::duration<double, std::milli>(t3 - t2).count();
@@ -2522,6 +2619,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             struct GradCandHost {
                 int cls, rt, uPhase, flip, deltaAnd, wireLit;
                 float deltaArea = 0.0f;
+                float localScore = 0.0f;
                 int leaves[4];
                 int match[54];
                 int hitCnt, hitIds[8];
@@ -2783,11 +2881,16 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     // P1-C4: shared-cone nodes must also be protected in refsUnion for Invariant 4
                     for (const auto & sc : sharedCone) addUnique(reg.refsUnion, sc.node);
 
+                    if (isOffCritAreaRound) {
+                        float slRoot = hReq[root] - hArr[root];
+                        if (slRoot <= 2.5f * tau || ms.da >= 0) continue;
+                    }
                     if (ms.score > bestAdp) {
                         bestAdp = ms.score;
                         if (ms.score > 1e-9f) reg.warmBestK = static_cast<int>(reg.cands.size()) + 1;
                     }
                     if (ms.deltaJ > bestDj) bestDj = ms.deltaJ;
+                    gc.localScore = ms.score;
                     reg.cands.push_back(std::move(gc));
                 }
                 if (!reg.cands.empty()) {
@@ -2860,6 +2963,15 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                         }
                     }
                     reg.cands.swap(kept);
+                    if (params.fixWarmBest && newWarmK == 0 && !reg.cands.empty()) {
+                        float bestSc = 1e-9f;
+                        for (size_t ci = 0; ci < reg.cands.size(); ++ci) {
+                            if (reg.cands[ci].localScore > bestSc) {
+                                bestSc = reg.cands[ci].localScore;
+                                newWarmK = static_cast<int>(ci) + 1;
+                            }
+                        }
+                    }
                     reg.warmBestK = newWarmK;
                 }
                 if (!reg.cands.empty()) finalActiveIdx.push_back(idxR);
@@ -2869,6 +2981,10 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             if (M == 0) {
                 auto t4 = std::chrono::steady_clock::now();
                 msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
+                if (params.verbose >= 1) {
+                    printf("rw4b-grad round %d: M=0 applied=0 rebuildRank=0 reason=EMPTY_ACTIVE\n", rnd + 1);
+                }
+                if (!isOffCritAreaRound && params.offCritAreaPass) { rnd = params.rounds - 1; continue; }
                 break;
             }
 
@@ -3001,7 +3117,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             }
 
             // Phase 2 (P0-2): Unified per-theta live fanout-spike guard callback inside discrete line search
-            auto hLoad = [](int fo) { return fo > 1 ? (fo - 1) : 0; };
+            auto hLoad = [&](int fo) -> float { return loadDualF(fo, outerFDrive, outerWLow); };
             DiscGuardFn guardCb = [&](std::vector<int> & choices, const std::vector<float> & hProb) -> int {
                 if (!params.fanoutBudget) return 0;
                 std::vector<int> selRegions;
@@ -3035,7 +3151,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                         if (coef <= 0.0f) continue;
                         int base = prob.foBase[u];
                         int nCnt = std::max(0, base + accFo[u] + d);
-                        float inc = coef * static_cast<float>(hLoad(nCnt) - hLoad(base));
+                        float inc = coef * (hLoad(nCnt) - hLoad(base));
                         if (inc > 1e-6f && !(nCnt <= params.fanoutPivot && inc <= 0.5f)) {
                             float so = querySlackOtherHost(u, negOnly, nObjs, depth, params.piPhaseAware, gc.remAll,
                                                            hFoOff, hFoEdge, hArr, hReq, hGd, hNegExtra, hTop3, hNegTop3);
@@ -3055,7 +3171,38 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 return rejected;
             };
 
-            GradSolveStats gStats = solveJointGradGPU(prob, params, guardCb);
+            auto tSolve0 = std::chrono::steady_clock::now();
+            msSelectRebuild += std::chrono::duration<double, std::milli>(tSolve0 - t3).count();
+
+            GradSolveStats gStats;
+            if (isOffCritAreaRound) {
+                // A4: Pure off-critical 4-cut area-saving proposal (no gradient needed)
+                std::vector<int> areaChoices(M, 0);
+                int rawA = 0;
+                for (int m = 0; m < M; ++m) {
+                    const auto & reg = candRegions[finalActiveIdx[m]];
+                    int bestK = 0, bestDa = 0;
+                    for (size_t ci = 0; ci < reg.cands.size(); ++ci) {
+                        if (reg.cands[ci].deltaAnd < bestDa) { bestDa = reg.cands[ci].deltaAnd; bestK = static_cast<int>(ci) + 1; }
+                    }
+                    areaChoices[m] = bestK;
+                    if (bestK > 0) rawA++;
+                }
+                if (rawA > 0) {
+                    std::vector<float> uniP(static_cast<size_t>(M) * kGradMaxK, 1.0f);
+                    int rejA = guardCb(areaChoices, uniP);
+                    if (rawA > rejA) {
+                        gStats.proposals.push_back({std::move(areaChoices), -1.0f, 1.0f, gradDepth0, gradDepth0, rawA, rejA});
+                    }
+                }
+            } else if (params.cpuGrad) {
+                gStats = solveJointGradCPU(prob, params, guardCb);
+            } else {
+                gStats = solveJointGradGPU(prob, params, guardCb);
+            }
+            msGradTotal += gStats.msGradLoop;
+            msDiscTotal += gStats.msDiscSearch;
+            auto tReb0 = std::chrono::steady_clock::now();
             struct RebuiltProposal {
                 std::vector<int> f0, f1, outs;
                 int applied = 0;
@@ -3156,7 +3303,10 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             const bool rerank = params.rebuildTopK > 1;
             const bool fallbackMode = (params.rebuildTopKMode == "fallback");
             const float rebuildBaseline = gradDepth0;
-            const float rebuildTol = 1e-3f * std::max(1.0f, rebuildBaseline);
+            const float rebuildTol = (isOffCritAreaRound ? 1e-4f : 1e-3f) * std::max(1.0f, rebuildBaseline);
+            const int maxAllowedNodes = (params.maxCumAreaInc > 0.0f)
+                ? static_cast<int>(std::floor((1.0f + params.maxCumAreaInc) * static_cast<float>(entryNodes)))
+                : -1;
             const DiscProposal * bestProposal = nullptr;
             RebuiltProposal bestGraph;
             float bestRebuiltDelay = rebuildBaseline;
@@ -3164,64 +3314,89 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             int bestRank = 0;
             int firstApplied = 0, firstDeltaAnd = 0;
             float firstRebuiltDelay = rebuildBaseline;
-            for (size_t k = 0; k < gStats.proposals.size(); ++k) {
-                const DiscProposal & proposal = gStats.proposals[k];
-                RebuiltProposal graph = rebuildProposal(proposal);
-                const float rebuiltDelay = computeHostHardDelay(nPIs, nPOs, graph.f0, graph.f1, graph.outs, params);
-                const int deltaAnd = static_cast<int>(graph.f0.size()) - nObjs;
-                if (k == 0) {
-                    firstApplied = graph.applied;
-                    firstDeltaAnd = deltaAnd;
-                    firstRebuiltDelay = rebuiltDelay;
-                }
-                const float actualScore = discreteScore(rebuiltDelay, std::max(1.0f, rebuildBaseline),
-                                                        deltaAnd, nNodes, params.adpW);
-                const bool feasible = std::isfinite(rebuildBaseline) && std::isfinite(actualScore)
-                                      && rebuiltDelay <= rebuildBaseline + rebuildTol;
-                if (params.gradTrace || (rerank && params.verbose >= 1)) {
-                    printf("rw4b-grad rebuild round=%d rank=%zu theta=%.3f edits=%d virtualD=%.9g baseD=%.9g rebuiltD=%.9g dAND=%d score=%.9g feasible=%d\n",
-                           rnd + 1, k + 1, proposal.theta, graph.applied, proposal.delay, rebuildBaseline,
-                           rebuiltDelay, deltaAnd, actualScore, static_cast<int>(feasible));
-                }
-                if (!feasible) continue;
-                if (rerank) {
-                    if (fallbackMode) {
-                        if (actualScore >= -1e-7f) continue;
-                        bestProposal = &proposal;
-                        bestGraph = std::move(graph);
-                        bestRebuiltDelay = rebuiltDelay;
-                        bestScore = actualScore;
-                        bestRank = static_cast<int>(k) + 1;
-                        break;
+            const char * rejectReason = gStats.proposals.empty() ? "EMPTY_PROP" : "SCORE_NO_GAIN";
+
+            auto tryProposalList = [&](const std::vector<DiscProposal> & plist, bool isBackup) {
+                for (size_t k = 0; k < plist.size(); ++k) {
+                    const DiscProposal & proposal = plist[k];
+                    RebuiltProposal graph = rebuildProposal(proposal);
+                    const float rebuiltDelay = computeHostHardDelay(nPIs, nPOs, graph.f0, graph.f1, graph.outs, params);
+                    const int newNodes = static_cast<int>(graph.f0.size()) - nPIs - 1;
+                    const int deltaAnd = static_cast<int>(graph.f0.size()) - nObjs;
+                    if (!isBackup && k == 0) {
+                        firstApplied = graph.applied;
+                        firstDeltaAnd = deltaAnd;
+                        firstRebuiltDelay = rebuiltDelay;
                     }
-                    if (actualScore >= bestScore - 1e-7f) continue;
+                    const float actualScore = discreteScore(rebuiltDelay, std::max(1.0f, rebuildBaseline),
+                                                            deltaAnd, nNodes, params.adpW);
+                    const bool delayOk = std::isfinite(rebuildBaseline) && std::isfinite(actualScore)
+                                         && rebuiltDelay <= rebuildBaseline + rebuildTol;
+                    const bool areaCapOk = (maxAllowedNodes < 0) || (newNodes <= maxAllowedNodes);
+                    const bool offCritOk = (!isOffCritAreaRound) || (deltaAnd < 0);
+                    const bool feasible = delayOk && areaCapOk && offCritOk;
+                    if (params.gradTrace || (rerank && params.verbose >= 1)) {
+                        printf("rw4b-grad rebuild round=%d %srank=%zu theta=%.3f edits=%d virtualD=%.9g baseD=%.9g rebuiltD=%.9g dAND=%d score=%.9g feasible=%d\n",
+                               rnd + 1, isBackup ? "backup_" : "", k + 1, proposal.theta, graph.applied, proposal.delay, rebuildBaseline,
+                               rebuiltDelay, deltaAnd, actualScore, static_cast<int>(feasible));
+                    }
+                    if (!feasible) {
+                        if (!delayOk) rejectReason = "DELAY_GUARD";
+                        else if (!areaCapOk) rejectReason = "AREA_CAP";
+                        else rejectReason = "OFFCRIT_NO_SHRINK";
+                        continue;
+                    }
+                    if (rerank && !isOffCritAreaRound) {
+                        if (fallbackMode) {
+                            if (actualScore >= -1e-7f) { rejectReason = "SCORE_NO_GAIN"; continue; }
+                            bestProposal = &proposal;
+                            bestGraph = std::move(graph);
+                            bestRebuiltDelay = rebuiltDelay;
+                            bestScore = actualScore;
+                            bestRank = isBackup ? (100 + static_cast<int>(k) + 1) : (static_cast<int>(k) + 1);
+                            rejectReason = isBackup ? "COMMIT_BACKUP" : "COMMIT_PRIMARY";
+                            break;
+                        }
+                        if (actualScore >= bestScore - 1e-7f) continue;
+                    }
+                    bestProposal = &proposal;
+                    bestGraph = std::move(graph);
+                    bestRebuiltDelay = rebuiltDelay;
+                    bestScore = actualScore;
+                    bestRank = isBackup ? (100 + static_cast<int>(k) + 1) : (static_cast<int>(k) + 1);
+                    rejectReason = isBackup ? "COMMIT_BACKUP" : "COMMIT_PRIMARY";
+                    if (isOffCritAreaRound) break;
                 }
-                bestProposal = &proposal;
-                bestGraph = std::move(graph);
-                bestRebuiltDelay = rebuiltDelay;
-                bestScore = actualScore;
-                bestRank = static_cast<int>(k) + 1;
+            };
+
+            tryProposalList(gStats.proposals, false);
+            if (!bestProposal && !gStats.backupProposals.empty()) {
+                tryProposalList(gStats.backupProposals, true);
             }
 
             if (!bestProposal && !gStats.proposals.empty() && params.verbose >= 1) {
                 const auto & first = gStats.proposals.front();
-                printf("rw4b-grad round %d: REBUILD_REVERT M=%d applied=0(cand=%d,raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=0 proposals=%zu\n",
+                printf("rw4b-grad round %d: REBUILD_REVERT M=%d applied=0(cand=%d,raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=0 proposals=%zu backups=%zu reason=%s\n",
                        rnd + 1, M, firstApplied, first.raw, first.theta, gStats.avgMaxProb,
                        gStats.initLoss, gStats.finalLoss, first.delay, rebuildBaseline, firstRebuiltDelay, firstDeltaAnd,
-                       gStats.msGradLoop, gStats.msDiscSearch, first.rejected, first.preGuardDelay, gStats.proposals.size());
+                       gStats.msGradLoop, gStats.msDiscSearch, first.rejected, first.preGuardDelay,
+                       gStats.proposals.size(), gStats.backupProposals.size(), rejectReason);
             } else if (params.verbose >= 1) {
                 const DiscProposal noOp = {{}, 0.0f, -1.0f, rebuildBaseline, rebuildBaseline, 0, 0};
                 const DiscProposal & report = bestProposal ? *bestProposal : noOp;
-                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=%d proposals=%zu\n",
+                printf("rw4b-grad round %d: M=%d applied=%d(raw=%d) theta=%.2f avgMaxP=%.3f loss=%.5f->%.5f discD=%.2f(D0=%.2f) rebuiltD=%.2f dAND=%d grad=%.1fms disc=%.1fms rej=%d preD=%.2f rebuildRank=%d proposals=%zu backups=%zu reason=%s\n",
                        rnd + 1, M, bestGraph.applied, report.raw, report.theta, gStats.avgMaxProb,
                        gStats.initLoss, gStats.finalLoss, report.delay, rebuildBaseline, bestRebuiltDelay,
                        bestProposal ? static_cast<int>(bestGraph.f0.size()) - nObjs : 0,
                        gStats.msGradLoop, gStats.msDiscSearch, report.rejected, report.preGuardDelay,
-                       bestRank, gStats.proposals.size());
+                       bestRank, gStats.proposals.size(), gStats.backupProposals.size(), rejectReason);
             }
             auto t4 = std::chrono::steady_clock::now();
-            msSelectRebuild += std::chrono::duration<double, std::milli>(t4 - t3).count();
-            if (!bestProposal) break;
+            msRebuildTotal += std::chrono::duration<double, std::milli>(t4 - tReb0).count();
+            if (!bestProposal) {
+                if (!isOffCritAreaRound && params.offCritAreaPass) { rnd = params.rounds - 1; continue; }
+                break;
+            }
             totalApplied += bestGraph.applied;
             f0.swap(bestGraph.f0);
             f1.swap(bestGraph.f1);
@@ -3725,14 +3900,21 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
     reorderDfsPostOrder(nPIs, nPOs, f0, f1, outs);
     copyHostToAigMan(aigman, nPIs, nPOs, f0, f1, outs);
 
-    if (params.macroMode >= 1) {
+    if (params.flowPostRfz) {
+        auto tm0 = std::chrono::steady_clock::now();
+        guardedRefactorDualSlope(aigman, params, entryNodes);
+        msMacro += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
+    } else if (params.macroMode >= 1) {
+        auto tm0 = std::chrono::steady_clock::now();
         conditionalBalanceV3(aigman, params, "post_bal");
+        msMacro += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
     }
 
     auto tTotal1 = std::chrono::steady_clock::now();
     double msTotal = std::chrono::duration<double, std::milli>(tTotal1 - tTotal0).count();
-    printf("rw4b SUMMARY: ands=%d level=%d applied=%d | total=%.1fms (gpu_timing=%.1fms gpu_enum=%.1fms gpu_eval=%.1fms cpu_sel_rebuild=%.1fms)\n",
-           aigman.nNodes, aigman.nLevels, totalApplied, msTotal, msTiming, msEnum, msEval, msSelectRebuild);
+    printf("rw4b SUMMARY: ands=%d level=%d applied=%d | total=%.1fms (gpu_timing=%.1fms gpu_enum=%.1fms gpu_eval=%.1fms host_pack=%.1fms grad=%.1fms disc=%.1fms rebuild=%.1fms macro=%.1fms)\n",
+           aigman.nNodes, aigman.nLevels, totalApplied, msTotal, msTiming, msEnum, msEval, msSelectRebuild,
+           msGradTotal, msDiscTotal, msRebuildTotal, msMacro);
 }
 
 } // namespace rw4b

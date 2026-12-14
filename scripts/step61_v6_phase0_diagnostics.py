@@ -194,12 +194,13 @@ def load_all159() -> list[dict]:
     seen_sha = set()
     uniq = []
     for cid, r in by_cid.items():
-        if r.get("exclude_reason"):
+        orig = r.get("orig_map") or {}
+        if orig.get("status") != "PASS":
             continue
-        p = Path(r["aig_path"])
+        p = Path(r["aig"])
         if not p.is_file():
             continue
-        sha = hashlib.sha256(p.read_bytes()).hexdigest()
+        sha = r.get("sha256") or hashlib.sha256(p.read_bytes()).hexdigest()
         if sha in seen_sha:
             continue
         seen_sha.add(sha)
@@ -207,8 +208,8 @@ def load_all159() -> list[dict]:
             "cid": cid,
             "suite": r["suite"],
             "aig_path": str(p),
-            "orig_delay": float(r["methods"]["orig_map"]["delay_ps"]),
-            "orig_area": float(r["methods"]["orig_map"]["area"]),
+            "orig_delay": float(orig["delay_ps"]),
+            "orig_area": float(orig["area"]),
         })
     return uniq
 
@@ -256,19 +257,15 @@ def select_diag24(all159: list[dict]) -> list[dict]:
 
 
 def _map_one_task(args: tuple) -> dict:
-    key, orig_aig, cand_aig, abc_bin, lib_path, work_dir = args
-    wdir = Path(work_dir)
-    wdir.mkdir(parents=True, exist_ok=True)
-    res = _run_abc_timed_in_session(
-        abc_bin=Path(abc_bin),
-        lib_path=Path(lib_path),
-        orig_aig=Path(orig_aig),
-        in_aig=Path(cand_aig),
-        abc_opt_cmds=[],
-        work_dir=wdir,
-        timeout_s=180,
-    )
-    return {"key": key, **res}
+    key, orig_aig, cand_aig, work_dir = args
+    _, _, res = _run_abc_timed_in_session(("diag", key, str(orig_aig), str(cand_aig), "", str(work_dir)))
+    return {
+        "key": key,
+        "status": res.get("status"),
+        "cec_passed": (res.get("status") == "PASS" and res.get("cec") == "PASS"),
+        "delay_ps": res.get("delay_ps"),
+        "area": res.get("area"),
+    }
 
 
 def main() -> None:
@@ -404,8 +401,6 @@ def main() -> None:
                     f"{cid}||{sha}",
                     cid_to_r[cid]["aig_path"],
                     str(ap_path),
-                    str(abc_bin),
-                    str(lib_path),
                     str(tmp_dir / "map12" / safe / sha[:12]),
                 ))
             else:
@@ -430,7 +425,7 @@ def main() -> None:
         for p in props:
             sha = p.get("aig_sha")
             mres = mapped_by_key.get(f"{cid}||{sha}")
-            if mres and mres.get("status") == "OK" and mres.get("cec_passed"):
+            if mres and mres.get("cec_passed"):
                 p["mapped_delay"] = float(mres["delay_ps"])
                 p["mapped_area"] = float(mres["area"])
                 p["cec_passed"] = True
@@ -468,8 +463,6 @@ def main() -> None:
                     f"k{k_val}||{cid}",
                     cid_to_r[cid]["aig_path"],
                     aig_out,
-                    str(abc_bin),
-                    str(lib_path),
                     str(tmp_dir / "map3" / f"k{k_val}" / safe),
                 ))
     print(f"  [Diag3 map] Mapping {len(diag3_map_tasks)} K=4/8/16 outputs...", flush=True)
@@ -618,7 +611,7 @@ def main() -> None:
             cid = r["cid"]
             mres = diag3_mapped.get(f"k{k_val}||{cid}")
             gres = diag3_gpu[k_val].get(cid, {})
-            if mres and mres.get("status") == "OK" and mres.get("cec_passed"):
+            if mres and mres.get("cec_passed"):
                 cec_ok += 1
                 d_r = float(mres["delay_ps"]) / r["orig_delay"]
                 a_r = float(mres["area"]) / r["orig_area"]

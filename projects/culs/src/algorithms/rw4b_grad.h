@@ -7,7 +7,7 @@
 
 namespace rw4b {
 
-static constexpr int kGradMaxK = 5;         // k=0 no-op + up to 4 Pareto candidates
+static constexpr int kGradMaxK = 17;        // compile-time upper bound: k=0 no-op + up to 16 candidates
 static constexpr int kGradMaxSubGates = 12; // max internal new AND gates in a 4-input NPN subgraph
 
 // Compact 2-input micro-gate inside a candidate subgraph:
@@ -40,6 +40,7 @@ struct GradProblem {
 
     // Active regions (M = regionRoot.size())
     int M = 0;
+    int maxK = 5;                      // runtime stride per region (5..kGradMaxK; 5 = no-op + 4 cands)
     std::vector<int> regionRoot;       // [M]
     std::vector<int> isRegionRoot;     // [nObjs], -1 if ordinary node, else region idx m
     std::vector<int> candCount;        // [M], 2 <= K_m <= kGradMaxK
@@ -73,6 +74,12 @@ inline float discreteScore(float delay, float baseline, int deltaAnd, int nNodes
            areaWeight * (static_cast<float>(deltaAnd) / static_cast<float>(nNodes));
 }
 
+struct NamedDiagProposal {
+    std::string name;
+    DiscProposal prop;
+    int deltaAnd = 0;
+};
+
 struct GradSolveStats {
     bool gradCheckPassed = true;
     double gradCheckMaxRelErr = 0.0;
@@ -83,8 +90,15 @@ struct GradSolveStats {
     float avgMaxProb = 0.0f;
     std::vector<DiscProposal> proposals;
     std::vector<DiscProposal> backupProposals; // A2: independent pure-gradient high-theta backup queue
+    std::vector<NamedDiagProposal> diagProposals; // V6 Diag 1+2: Round-1 proposals on fixed menu
+    std::vector<float> step0Grad;              // V6 Diag 4: step-0 analytical gradient for CPU/GPU parity
+    std::vector<float> finalProb;              // V6 Diag 4: final probabilities for CPU/GPU parity
+    double msAlloc = 0.0;
+    double msH2D = 0.0;
     double msGradLoop = 0.0;
     double msDiscSearch = 0.0;
+    double msD2H = 0.0;
+    double gpuMemMB = 0.0;
 };
 
 using DiscGuardFn = std::function<int(std::vector<int> & choices, const std::vector<float> & hProb)>;

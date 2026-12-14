@@ -148,6 +148,10 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     bool flowPreBal = false;
     bool flowPostRfz = false;
     bool cpuGrad = false;
+    int maxCands = 4;
+    std::string diagDumpDir = "";
+    bool gpuProfile = false;
+    bool cpuGpuParity = false;
 
     CLI::App parser("Perform GPU fanout-aware global sensitivity 4B rewrite");
     parser.add_option("-r", rounds, descWithDefault("number of rounds", rounds));
@@ -195,6 +199,10 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_flag("--flow-pre-bal", flowPreBal, descWithDefault("Stage B v5 Flow: guarded pure-GPU balance before rw4b", flowPreBal));
     parser.add_flag("--flow-post-rfz", flowPostRfz, descWithDefault("Stage B v5 Flow: guarded pure-GPU refactor -m -z after rw4b", flowPostRfz));
     parser.add_flag("--cpu-grad", cpuGrad, descWithDefault("Stage B v5 Phase 3: same-algorithm OpenMP CPU joint-grad solver", cpuGrad));
+    parser.add_option("--max-cands", maxCands, descWithDefault("Stage B v6 Diag 3: per-region candidate menu cap (4..16)", maxCands));
+    parser.add_option("--diag-dump-dir", diagDumpDir, descWithDefault("Stage B v6 Diag 1+2: dump Round-1 proposals & AIGs to directory", diagDumpDir));
+    parser.add_flag("--gpu-profile", gpuProfile, descWithDefault("Stage B v6 Diag 4: print detailed GPU alloc/H2D/kernel/D2H/mem stats", gpuProfile));
+    parser.add_flag("--cpu-gpu-parity", cpuGpuParity, descWithDefault("Stage B v6 Diag 4: compare CPU vs GPU grad/prob/loss on Round-1 snapshot", cpuGpuParity));
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));
     parser.add_flag("-m", structMacro, descWithDefault("v3-gated GPU struct macro {orig,bal,rfz,bal_rfz}", structMacro));
     parser.add_flag("--no-budget", noBudget, descWithDefault("disable slack_other hard fanout budget guard", noBudget));
@@ -214,6 +222,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
         !std::isfinite(foLowWeight) || foLowWeight < 0.0f || foLowWeight > 1.0f ||
         !std::isfinite(etaCut) || etaCut < 0.0f ||
         !std::isfinite(maxCumAreaInc) || maxCumAreaInc < 0.0f ||
+        maxCands < 4 || maxCands > 16 ||
         !std::isfinite(fanoutAlpha) || !std::isfinite(piFanoutAlpha) || !std::isfinite(slewBeta)) {
         fprintf(stderr, "rw4b: invalid non-finite or out-of-range numerical parameter\n");
         return 1;
@@ -265,6 +274,10 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     p.flowPreBal = flowPreBal;
     p.flowPostRfz = flowPostRfz;
     p.cpuGrad = cpuGrad;
+    p.maxCands = maxCands;
+    p.diagDumpDir = diagDumpDir;
+    p.gpuProfile = gpuProfile;
+    p.cpuGpuParity = cpuGpuParity;
     p.verbose = aigman.verbose;
     if (legacyV1) {
         p.piPhaseAware = false;

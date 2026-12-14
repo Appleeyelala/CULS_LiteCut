@@ -64,6 +64,11 @@ struct Rw4BParams {
     bool flowPreBal = false;        // Phase 2: guarded pure-GPU balance before rw4b
     bool flowPostRfz = false;       // Phase 2: guarded pure-GPU refactor -m -z after rw4b
     bool cpuGrad = false;           // Phase 3: same-algorithm OpenMP CPU joint-grad solver
+    // Stage B v6 Phase 0 diagnostics (all default-OFF; maxCands=4 preserves exact v5 behavior)
+    int maxCands = 4;               // Diag 3: per-region candidate menu cap (4..16, default 4)
+    std::string diagDumpDir = "";   // Diag 1+2: dump Round-1 proposals + metadata JSONL to dir
+    bool gpuProfile = false;        // Diag 4: print detailed GPU alloc/H2D/kernel/D2H/mem stats
+    bool cpuGpuParity = false;      // Diag 4: compare CPU & GPU grad/prob/loss on Round-1 snapshot
     int verbose = 1;
 };
 

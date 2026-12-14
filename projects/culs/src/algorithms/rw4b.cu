@@ -2646,8 +2646,9 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             };
 
             for (int root = nPIs + 1; root < nObjs; ++root) {
-                MenuSlot slots[4];
+                MenuSlot slots[16];
                 int nRaw = 0;
+                const int maxCandsCap = std::min(16, std::max(4, params.maxCands));
                 for (int s = 0; s < 4; ++s) {
                     const MenuSlot & ms = hMenu[static_cast<size_t>(root) * 4 + s];
                     if (ms.cutSlot < 0 || ms.subgr < 0) continue;
@@ -2658,6 +2659,42 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     if (!dup) slots[nRaw++] = ms;
                 }
                 if (nRaw == 0) continue;
+                if (maxCandsCap > 4 && nRaw < maxCandsCap) {
+                    // V6 Diag 3: expand menu beyond 4 GPU Pareto slots by scanning remaining (cutSlot, subgr)
+                    struct ExtraCand { float key; int cutSlot; int subgr; };
+                    std::vector<ExtraCand> extras;
+                    extras.reserve(32);
+                    for (int cs = 0; cs < kCutSetSize; ++cs) {
+                        const Cut4B & c = hCuts[static_cast<size_t>(root) * kCutSetSize + cs];
+                        if (!c.used || c.nLeaves < 3) continue;
+                        int clsE = hLib.pMap[c.truthtable];
+                        int nSubE = hLib.nSubgr[clsE];
+                        if (nSubE <= 0) continue;
+                        float maxLeafA = 0.0f;
+                        for (int j = 0; j < c.nLeaves; ++j) {
+                            if (c.leaves[j] > 0 && hArr[c.leaves[j]] > maxLeafA) maxLeafA = hArr[c.leaves[j]];
+                        }
+                        for (int sg = 0; sg < nSubE; ++sg) {
+                            bool dup = false;
+                            for (int prev = 0; prev < nRaw; ++prev) {
+                                if (slots[prev].cutSlot == cs && slots[prev].subgr == sg) { dup = true; break; }
+                            }
+                            if (dup) continue;
+                            int rtE = hLib.pSubgr[clsE][sg];
+                            // Approximate local arrival gain: prefer shallower subgraphs on early-arriving cuts
+                            float approxGates = (rtE < 4) ? 0.0f : static_cast<float>(rtE - 3);
+                            float key = (hArr[root] - (maxLeafA + approxGates)) - 0.05f * approxGates;
+                            extras.push_back({key, cs, sg});
+                        }
+                    }
+                    std::sort(extras.begin(), extras.end(), [](const ExtraCand & a, const ExtraCand & b) {
+                        return a.key > b.key;
+                    });
+                    for (const auto & ex : extras) {
+                        if (nRaw >= maxCandsCap) break;
+                        slots[nRaw++] = {-1e9f, -1e9f, 0.0f, 0, ex.cutSlot, ex.subgr};
+                    }
+                }
 
                 GradRegionHost reg;
                 reg.root = root;
@@ -2998,29 +3035,31 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
             for (int u = 1; u <= nPIs; ++u) prob.foBase[u] = params.piPhaseAware ? hNegFo[u] : hFo[u];
             for (int u = nPIs + 1; u < nObjs; ++u) prob.foBase[u] = hFo[u];
 
+            const int maxK = std::min(kGradMaxK, std::max(5, params.maxCands + 1));
             prob.M = M;
+            prob.maxK = maxK;
             prob.regionRoot.resize(M);
             prob.isRegionRoot.assign(nObjs, -1);
             prob.candCount.resize(M);
             prob.candWarmBestK.assign(M, 0);
-            prob.candDeltaAnd.assign(M * kGradMaxK, 0);
-            prob.candDeltaArea.assign(M * kGradMaxK, 0.0f);
-            prob.candWireLit.assign(M * kGradMaxK, -1);
-            prob.candNumGates.assign(M * kGradMaxK, 0);
-            prob.candSubGates.assign(static_cast<size_t>(M) * kGradMaxK * kGradMaxSubGates, {0, 0, 0.0f});
-            prob.foDeltaOffset.assign(M * kGradMaxK + 1, 0);
+            prob.candDeltaAnd.assign(M * maxK, 0);
+            prob.candDeltaArea.assign(M * maxK, 0.0f);
+            prob.candWireLit.assign(M * maxK, -1);
+            prob.candNumGates.assign(M * maxK, 0);
+            prob.candSubGates.assign(static_cast<size_t>(M) * maxK * kGradMaxSubGates, {0, 0, 0.0f});
+            prob.foDeltaOffset.assign(M * maxK + 1, 0);
 
             for (int m = 0; m < M; ++m) {
                 const auto & reg = candRegions[finalActiveIdx[m]];
                 int r = reg.root;
                 prob.regionRoot[m] = r;
                 prob.isRegionRoot[r] = m;
-                int K = std::min(kGradMaxK, 1 + static_cast<int>(reg.cands.size()));
+                int K = std::min(maxK, 1 + static_cast<int>(reg.cands.size()));
                 prob.candCount[m] = K;
                 prob.candWarmBestK[m] = (reg.warmBestK < K) ? reg.warmBestK : 0;
 
                 // k = 0 (no-op): 1-gate micro-subgraph reading original (f0[r], f1[r])
-                int slot0 = m * kGradMaxK + 0;
+                int slot0 = m * maxK + 0;
                 prob.candDeltaAnd[slot0] = 0;
                 prob.candDeltaArea[slot0] = 0.0f;
                 prob.candWireLit[slot0] = -1;
@@ -3030,7 +3069,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
 
                 for (int k = 1; k < K; ++k) {
                     const auto & gc = reg.cands[k - 1];
-                    int slot = m * kGradMaxK + k;
+                    int slot = m * maxK + k;
                     prob.candDeltaAnd[slot] = gc.deltaAnd;
                     prob.candDeltaArea[slot] = gc.deltaArea;
                     prob.candWireLit[slot] = gc.wireLit;
@@ -3047,8 +3086,8 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     }
                     prob.foDeltaOffset[slot + 1] = static_cast<int>(prob.foDeltaNode.size());
                 }
-                for (int k = K; k < kGradMaxK; ++k) {
-                    prob.foDeltaOffset[m * kGradMaxK + k + 1] = static_cast<int>(prob.foDeltaNode.size());
+                for (int k = K; k < maxK; ++k) {
+                    prob.foDeltaOffset[m * maxK + k + 1] = static_cast<int>(prob.foDeltaNode.size());
                 }
             }
 
@@ -3067,7 +3106,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                         const auto & gc = reg.cands[k - 1];
                         // 1) Simulated full-graph fanout from CSR slot (m, k)
                         std::vector<int> simFo = prob.foBase;
-                        int slot = m * kGradMaxK + k;
+                        int slot = m * maxK + k;
                         for (int idx = prob.foDeltaOffset[slot]; idx < prob.foDeltaOffset[slot + 1]; ++idx) {
                             simFo[prob.foDeltaNode[idx]] += prob.foDeltaVal[idx];
                         }
@@ -3127,8 +3166,8 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 }
                 if (selRegions.empty()) return 0;
                 std::sort(selRegions.begin(), selRegions.end(), [&](int a, int b) {
-                    float pa = hProb[a * kGradMaxK + choices[a]];
-                    float pb = hProb[b * kGradMaxK + choices[b]];
+                    float pa = hProb[a * maxK + choices[a]];
+                    float pb = hProb[b * maxK + choices[b]];
                     if (pa != pb) return pa > pb;
                     if (candRegions[finalActiveIdx[a]].weight != candRegions[finalActiveIdx[b]].weight)
                         return candRegions[finalActiveIdx[a]].weight > candRegions[finalActiveIdx[b]].weight;
@@ -3189,7 +3228,7 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                     if (bestK > 0) rawA++;
                 }
                 if (rawA > 0) {
-                    std::vector<float> uniP(static_cast<size_t>(M) * kGradMaxK, 1.0f);
+                    std::vector<float> uniP(static_cast<size_t>(M) * maxK, 1.0f);
                     int rejA = guardCb(areaChoices, uniP);
                     if (rawA > rejA) {
                         gStats.proposals.push_back({std::move(areaChoices), -1.0f, 1.0f, gradDepth0, gradDepth0, rawA, rejA});
@@ -3199,6 +3238,38 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
                 gStats = solveJointGradCPU(prob, params, guardCb);
             } else {
                 gStats = solveJointGradGPU(prob, params, guardCb);
+            }
+            if (params.gpuProfile && !isOffCritAreaRound) {
+                int totalCands = 0;
+                for (int m = 0; m < M; ++m) totalCands += prob.candCount[m] - 1;
+                double avgLvW = (maxLv > 0) ? (static_cast<double>(nNodes) / static_cast<double>(maxLv)) : 0.0;
+                printf("rw4b-profile round=%d nNodes=%d M=%d maxCands=%d totalCands=%d csrNnz=%zu maxLv=%d avgLvW=%.2f gpuMemMB=%.3f msAlloc=%.3f msH2D=%.3f msGrad=%.3f msDisc=%.3f msD2H=%.3f\n",
+                       rnd + 1, nNodes, M, params.maxCands, totalCands, prob.foDeltaNode.size(), maxLv, avgLvW,
+                       gStats.gpuMemMB, gStats.msAlloc, gStats.msH2D, gStats.msGradLoop, gStats.msDiscSearch, gStats.msD2H);
+            }
+            if (params.cpuGpuParity && rnd == 0 && !params.cpuGrad && !isOffCritAreaRound) {
+                GradSolveStats cpuStats = solveJointGradCPU(prob, params, guardCb);
+                double maxGAbs = 0.0, maxGRel = 0.0, maxPDiff = 0.0;
+                if (gStats.step0Grad.size() == cpuStats.step0Grad.size()) {
+                    for (size_t i = 0; i < gStats.step0Grad.size(); ++i) {
+                        double a = std::fabs(static_cast<double>(gStats.step0Grad[i]) - static_cast<double>(cpuStats.step0Grad[i]));
+                        double denom = std::max(1e-6, std::max(std::fabs(static_cast<double>(gStats.step0Grad[i])),
+                                                               std::fabs(static_cast<double>(cpuStats.step0Grad[i]))));
+                        if (a > maxGAbs) maxGAbs = a;
+                        if (a / denom > maxGRel) maxGRel = a / denom;
+                    }
+                }
+                if (gStats.finalProb.size() == cpuStats.finalProb.size()) {
+                    for (size_t i = 0; i < gStats.finalProb.size(); ++i) {
+                        double d = std::fabs(static_cast<double>(gStats.finalProb[i]) - static_cast<double>(cpuStats.finalProb[i]));
+                        if (d > maxPDiff) maxPDiff = d;
+                    }
+                }
+                double lossDiff = std::fabs(gStats.finalLoss - cpuStats.finalLoss);
+                printf("rw4b-parity round=1 nNodes=%d M=%d maxGradAbsErr=%.6e maxGradRelErr=%.6e maxProbDiff=%.6e lossDiff=%.6e msCpuGrad=%.3f msGpuGrad=%.3f speedup=%.2fx\n",
+                       nNodes, M, maxGAbs, maxGRel, maxPDiff, lossDiff,
+                       cpuStats.msGradLoop, gStats.msGradLoop,
+                       (gStats.msGradLoop > 1e-6) ? (cpuStats.msGradLoop / gStats.msGradLoop) : 0.0);
             }
             msGradTotal += gStats.msGradLoop;
             msDiscTotal += gStats.msDiscSearch;
@@ -3299,6 +3370,70 @@ void runRw4B(AIGMan & aigman, const Rw4BParams & params) {
 
                 return graph;
             };
+
+            // V6 Diag 1+2: Dump all Round-1 fixed-menu proposals (rebuilt AIG + 4-stage proxy metadata)
+            if (!params.diagDumpDir.empty() && rnd == 0 && !isOffCritAreaRound && !gStats.diagProposals.empty()) {
+                auto writeBinaryAig = [](const std::string & outPath, int nPIs_, int nPOs_,
+                                         const std::vector<int> & f0_, const std::vector<int> & f1_,
+                                         const std::vector<int> & outs_) {
+                    auto invConst = [](int lit) -> unsigned {
+                        return static_cast<unsigned>(lit <= 1 ? (lit ^ 1) : lit);
+                    };
+                    int nObjs_ = static_cast<int>(f0_.size());
+                    int nNodes_ = nObjs_ - nPIs_ - 1;
+                    FILE * fp = fopen(outPath.c_str(), "wb");
+                    if (!fp) return;
+                    fprintf(fp, "aig %d %d 0 %d %d\n", nObjs_ - 1, nPIs_, nPOs_, nNodes_);
+                    for (int i = 0; i < nPOs_; ++i) fprintf(fp, "%u\n", invConst(outs_[i]));
+                    std::vector<uint8_t> buf;
+                    buf.reserve(static_cast<size_t>(nNodes_) * 6 + 64);
+                    auto enc = [&](unsigned x) {
+                        while (x & ~0x7fu) { buf.push_back(static_cast<uint8_t>((x & 0x7fu) | 0x80u)); x >>= 7; }
+                        buf.push_back(static_cast<uint8_t>(x));
+                    };
+                    for (int i = nPIs_ + 1; i < nObjs_; ++i) {
+                        unsigned l0 = invConst(f0_[i]);
+                        unsigned l1 = invConst(f1_[i]);
+                        if (l0 > l1) std::swap(l0, l1);
+                        enc(static_cast<unsigned>(2 * i) - l1);
+                        enc(l1 - l0);
+                    }
+                    if (!buf.empty()) fwrite(buf.data(), 1, buf.size(), fp);
+                    fprintf(fp, "c\n");
+                    fclose(fp);
+                };
+
+                const float diagTol = 1e-3f * std::max(1.0f, gradDepth0);
+                std::string metaPath = params.diagDumpDir + "/proposals.jsonl";
+                FILE * mf = fopen(metaPath.c_str(), "w");
+                if (mf) {
+                    // Identify default selected choices (rank 1) for tagging
+                    const std::vector<int> * defChoices = !gStats.proposals.empty() ? &gStats.proposals[0].choices : nullptr;
+                    for (const auto & np : gStats.diagProposals) {
+                        RebuiltProposal g = rebuildProposal(np.prop);
+                        float rebD = computeHostHardDelay(nPIs, nPOs, g.f0, g.f1, g.outs, params);
+                        int rebDa = static_cast<int>(g.f0.size()) - nObjs;
+                        float rebScore = discreteScore(rebD, std::max(1.0f, gradDepth0), rebDa, nNodes, params.adpW);
+                        bool dOk = std::isfinite(rebD) && rebD <= gradDepth0 + diagTol;
+                        bool feas = dOk && (rebScore < -1e-7f);
+                        bool isDef = (defChoices != nullptr && np.prop.choices == *defChoices);
+                        std::string aigPath = params.diagDumpDir + "/" + np.name + ".aig";
+                        writeBinaryAig(aigPath, nPIs, nPOs, g.f0, g.f1, g.outs);
+                        fprintf(mf,
+                                "{\"name\":\"%s\",\"theta\":%.4f,\"edits\":%d,\"raw\":%d,\"rejected\":%d,"
+                                "\"init_loss\":%.8f,\"final_loss\":%.8f,\"base_delay\":%.6f,\"base_ands\":%d,"
+                                "\"pre_guard_delay\":%.6f,\"virt_delay\":%.6f,\"virt_dand\":%d,\"virt_score\":%.8f,"
+                                "\"rebuilt_delay\":%.6f,\"rebuilt_dand\":%d,\"rebuilt_score\":%.8f,"
+                                "\"delay_ok\":%d,\"feasible\":%d,\"is_default_rank1\":%d,\"aig_path\":\"%s\"}\n",
+                                np.name.c_str(), np.prop.theta, g.applied, np.prop.raw, np.prop.rejected,
+                                gStats.initLoss, gStats.finalLoss, gradDepth0, nNodes,
+                                np.prop.preGuardDelay, np.prop.delay, np.deltaAnd, np.prop.score,
+                                rebD, rebDa, rebScore,
+                                dOk ? 1 : 0, feas ? 1 : 0, isDef ? 1 : 0, aigPath.c_str());
+                    }
+                    fclose(mf);
+                }
+            }
 
             const bool rerank = params.rebuildTopK > 1;
             const bool fallbackMode = (params.rebuildTopKMode == "fallback");

@@ -4,11 +4,13 @@ GPU-accelerated global differentiable timing-aware AIG rewriting (`Stage B v4`, 
 
 ## Frozen Paper Results & Core Docs
 
-- **Frozen Submission Tables (Markdown + 4 CSVs, unified `v4_knee_lam1`)**: [docs/paper_v4_frozen/README.md](docs/paper_v4_frozen/README.md)
-  - Table 1 (`ALL_161_DEDUP` & 4 sub-suites, single + `+dch`): [table1_all161_main.csv](docs/paper_v4_frozen/table1_all161_main.csv)
-  - Table 2 (`ITC'99` N=28 zero-leakage one-shot blind test): [table2_itc99_blind28.csv](docs/paper_v4_frozen/table2_itc99_blind28.csv)
-  - Table 3 (Core ablation & Delay–Area Pareto tiers, fp64 `--grad-check` 6/6 PASS `<1e-4`): [table3_ablation_pareto.csv](docs/paper_v4_frozen/table3_ablation_pareto.csv)
-  - Table 4 (`EPFL` vs `E-morphic (DAC'25)` dual-protocol showdown): [table4_epfl_emorphic_dual.csv](docs/paper_v4_frozen/table4_epfl_emorphic_dual.csv)
+- **Frozen Submission Tables (Markdown + 5 CSVs, unified `v4_knee_lam1`)**: [docs/paper_v4_frozen/README.md](docs/paper_v4_frozen/README.md)
+  - Table 1 (`ALL_159_UNIQUE` & 4 native sub-suites, single + `+dch`): [table1_all159_main.csv](docs/paper_v4_frozen/table1_all159_main.csv)
+  - Table 2 (`ITC'99` N=28 input-disjoint external evaluation): [table2_itc99_external28.csv](docs/paper_v4_frozen/table2_itc99_external28.csv)
+  - Table 3 (Core ablation & Delay–Area Pareto tiers; locked `lam=1.0` fast-CUDA + det `--grad-check` 12/12 PASS `<1e-4`): [table3_ablation_pareto.csv](docs/paper_v4_frozen/table3_ablation_pareto.csv)
+  - Table 3B (Same-binary 4-way strict mechanism attribution, Job `67227`): [table3b_same_binary_attribution.csv](docs/paper_v4_frozen/table3b_same_binary_attribution.csv)
+  - Table 4 (`EPFL` vs `E-morphic (DAC'25)` local Bare & SOP re-evaluation): [table4_epfl_emorphic_dual.csv](docs/paper_v4_frozen/table4_epfl_emorphic_dual.csv)
+- **Stage B v5 Modular Experiments & DAC Evidence**: [docs/STAGE_B_V5_DAC_UPGRADE_PLAN.md](docs/STAGE_B_V5_DAC_UPGRADE_PLAN.md) · [docs/STAGE_B_V5_DAC_UPGRADE_PRE_REVIEW.md](docs/STAGE_B_V5_DAC_UPGRADE_PRE_REVIEW.md) (`step58` Phase 0+1, `step59` Phase 2 V5-Flow 2×2, `step60` Phase 3 CPU/GPU scaling, 5× repeatability & `Nangate45` cross-library verification)
 - **Algorithm Design & GPU Implementation**: [docs/stage_b_gpu.md](docs/stage_b_gpu.md)
 - **Delay–Area Pareto Curve**: [docs/figures/step48/pareto_delay_area.png](docs/figures/step48/pareto_delay_area.png)
 - **v3 Unified Baseline Tables (Reference)**: [docs/StageB_统一口径论文终表_非forgeEDA.md](docs/StageB_统一口径论文终表_非forgeEDA.md)

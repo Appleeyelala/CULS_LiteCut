@@ -115,14 +115,21 @@ def main() -> int:
     map_jobs = []
     for tag, flags, _ in configs:
         t0 = time.perf_counter()
+        gpu_tasks = []
         for cid in unique_cids:
             aig_in = Path(v3_rows[cid]["aig"])
             safe = cid.replace("/", "__")
             aig_out = work_dir / "aigs" / tag / f"{safe}.aig"
-            res = run_gpuls(args.gpuls, aig_in, aig_out, flags)
-            results[tag][cid] = res
-            if res["status"] == "OK":
-                map_jobs.append((tag, cid, str(aig_out), str(aig_in), "", str(work_dir / "map" / tag / safe)))
+            gpu_tasks.append((cid, aig_in, aig_out))
+        with ProcessPoolExecutor(max_workers=2) as gex:
+            gfuts = {gex.submit(run_gpuls, args.gpuls, aig_in, aig_out, flags): (cid, aig_in, aig_out)
+                     for cid, aig_in, aig_out in gpu_tasks}
+            for f in as_completed(gfuts):
+                cid, aig_in, aig_out = gfuts[f]
+                res = f.result()
+                results[tag][cid] = res
+                if res["status"] == "OK":
+                    map_jobs.append((tag, cid, str(aig_out), str(aig_in), "", str(work_dir / "map" / tag / cid.replace("/", "__"))))
         print(f"[step59] GPU {tag} (159 circuits) done in {time.perf_counter() - t0:.1f}s", flush=True)
 
     print(f"[step59] Running {len(map_jobs)} parallel ABC map + post-map CEC jobs...", flush=True)

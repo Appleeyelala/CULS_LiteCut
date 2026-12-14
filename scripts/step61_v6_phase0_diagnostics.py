@@ -655,8 +655,8 @@ def main() -> None:
         w_d = sum(1 for a, b in zip(rk_d, r4_d) if a < b * (1 - 1e-6))
         l_d = sum(1 for a, b in zip(rk_d, r4_d) if a > b * (1 + 1e-6))
         t_d = len(rk_d) - w_d - l_d
-        p_d = _wilcoxon_log_p([a / b for a, b in zip(rk_d, r4_d)])
-        p_adp = _wilcoxon_log_p([a / b for a, b in zip(rk_adp, r4_adp)])
+        p_d = _wilcoxon_log_p(rk_d, r4_d)
+        p_adp = _wilcoxon_log_p(rk_adp, r4_adp)
         d3_pairs[f"k{k_val}_vs_k4"] = {
             "d_gm_pct": (_gm([a / b for a, b in zip(rk_d, r4_d)]) - 1.0) * 100.0,
             "wlt_d": f"{w_d}/{l_d}/{t_d}",

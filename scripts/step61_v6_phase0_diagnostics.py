@@ -258,7 +258,7 @@ def select_diag24(all159: list[dict]) -> list[dict]:
 
 def _map_one_task(args: tuple) -> dict:
     key, orig_aig, cand_aig, work_dir = args
-    _, _, res = _run_abc_timed_in_session(("diag", key, str(orig_aig), str(cand_aig), "", str(work_dir)))
+    _, _, res = _run_abc_timed_in_session(("diag", key, str(cand_aig), str(orig_aig), "", str(work_dir)))
     return {
         "key": key,
         "status": res.get("status"),

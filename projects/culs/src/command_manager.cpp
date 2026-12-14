@@ -200,7 +200,7 @@ int rw4bHandler(AIGMan & aigman, const std::vector<std::string> & vLiterals) {
     parser.add_flag("--flow-post-rfz", flowPostRfz, descWithDefault("Stage B v5 Flow: guarded pure-GPU refactor -m -z after rw4b", flowPostRfz));
     parser.add_flag("--cpu-grad", cpuGrad, descWithDefault("Stage B v5 Phase 3: same-algorithm OpenMP CPU joint-grad solver", cpuGrad));
     parser.add_option("--max-cands", maxCands, descWithDefault("Stage B v6 Diag 3: per-region candidate menu cap (4..16)", maxCands));
-    parser.add_option("--diag-dump-dir", diagDumpDir, descWithDefault("Stage B v6 Diag 1+2: dump Round-1 proposals & AIGs to directory", diagDumpDir));
+    parser.add_option("--diag-dump-dir", diagDumpDir, "Stage B v6 Diag 1+2: dump Round-1 proposals & AIGs to directory");
     parser.add_flag("--gpu-profile", gpuProfile, descWithDefault("Stage B v6 Diag 4: print detailed GPU alloc/H2D/kernel/D2H/mem stats", gpuProfile));
     parser.add_flag("--cpu-gpu-parity", cpuGpuParity, descWithDefault("Stage B v6 Diag 4: compare CPU vs GPU grad/prob/loss on Round-1 snapshot", cpuGpuParity));
     parser.add_flag("-b", condBalance, descWithDefault("conditional v3-gated GPU balance", condBalance));

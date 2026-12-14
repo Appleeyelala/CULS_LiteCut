@@ -30,7 +30,7 @@ import re
 import statistics
 import subprocess
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from scripts.step47_codex_unified_eval import (
@@ -376,7 +376,7 @@ def main() -> None:
                 props.append(nf_copy)
         return cid, props
 
-    with ProcessPoolExecutor(max_workers=args.gpu_workers) as ex:
+    with ThreadPoolExecutor(max_workers=args.gpu_workers) as ex:
         futs = [ex.submit(_dump_one_circuit, r) for r in diag24]
         for f in as_completed(futs):
             cid, props = f.result()
@@ -452,7 +452,7 @@ def main() -> None:
         )
         return k_val, cid, res, str(aig_out)
 
-    with ProcessPoolExecutor(max_workers=args.gpu_workers) as ex:
+    with ThreadPoolExecutor(max_workers=args.gpu_workers) as ex:
         futs = [ex.submit(_run_diag3_one, k_val, r) for k_val in [4, 8, 16] for r in diag24]
         for f in as_completed(futs):
             k_val, cid, res, aig_out = f.result()

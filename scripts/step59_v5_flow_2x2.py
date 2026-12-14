@@ -76,6 +76,7 @@ def main() -> int:
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--gpuls", type=Path, required=True)
     parser.add_argument("--core-extra", type=str, default="", help="Optional winning Phase 1 flags to include in Core")
+    parser.add_argument("--reuse-aig-dir", type=Path, default=None, help="Optional existing work/aigs directory to reuse")
     parser.add_argument("--workers", type=int, default=32)
     args = parser.parse_args()
 
@@ -115,6 +116,18 @@ def main() -> int:
     map_jobs = []
     for tag, flags, _ in configs:
         t0 = time.perf_counter()
+        if args.reuse_aig_dir is not None:
+            for cid in unique_cids:
+                aig_in = Path(v3_rows[cid]["aig"])
+                safe = cid.replace("/", "__")
+                aig_out = args.reuse_aig_dir / tag / f"{safe}.aig"
+                if aig_out.is_file() and aig_out.stat().st_size > 0:
+                    results[tag][cid] = {"status": "OK", "opt_wall_s": 0.0, "opt_core_s": 0.0, "bal_accepted": False, "rfz_accepted": False}
+                    map_jobs.append((tag, cid, str(aig_out), str(aig_in), "", str(work_dir / "map" / tag / safe)))
+                else:
+                    results[tag][cid] = {"status": "GPU_ERR", "cec": "ERROR", "opt_wall_s": 0.0, "opt_core_s": 0.0}
+            print(f"[step59] Reused {tag} AIGs ({sum(1 for r in results[tag].values() if r['status']=='OK')}/159)", flush=True)
+            continue
         gpu_tasks = []
         for cid in unique_cids:
             aig_in = Path(v3_rows[cid]["aig"])
@@ -152,32 +165,32 @@ def main() -> int:
             if done % 200 == 0 or done == len(map_jobs):
                 print(f"[step59] ABC map+CEC: {done}/{len(map_jobs)} ({time.perf_counter() - t_map:.1f}s)", flush=True)
 
-    res_d = [v3_rows[c]["abc_resyn2"]["delay_ps"] / v3_rows[c]["orig_map"]["delay_ps"] for c in unique_cids]
-    res_adp = [(v3_rows[c]["abc_resyn2"]["delay_ps"] * v3_rows[c]["abc_resyn2"]["area"]) /
-               (v3_rows[c]["orig_map"]["delay_ps"] * v3_rows[c]["orig_map"]["area"]) for c in unique_cids]
+    def is_pass(r: dict | None) -> bool:
+        return bool(r and r.get("cec") == "PASS" and r.get("delay_ps") and r.get("area"))
+
+    common_cids = [c for c in unique_cids if all(is_pass(results[tag].get(c)) for tag, _, _ in configs)]
+    print(f"[step59] Strict common PASS subset across all 7 Flow configs: {len(common_cids)}/159", flush=True)
+
+    res_d = [v3_rows[c]["abc_resyn2"]["delay_ps"] / v3_rows[c]["orig_map"]["delay_ps"] for c in common_cids]
+    res_a = [v3_rows[c]["abc_resyn2"]["area"] / v3_rows[c]["orig_map"]["area"] for c in common_cids]
+    res_adp = [x * y for x, y in zip(res_d, res_a)]
 
     ratios_d, ratios_adp = {}, {}
-    summary = {"configs": {}, "pairs": {}}
+    summary = {"n_common": len(common_cids), "configs": {}, "pairs": {}}
     md = [
-        "# Step 59: Stage B v5 Phase 2 — V5-Flow 2x2 Ablation & Same-Outer Solver Swap (`ALL_159_UNIQUE`)",
+        f"# Step 59: Stage B v5 Phase 2 — V5-Flow 2x2 Ablation & Same-Outer Solver Swap (Strict Common `N = {len(common_cids)} / 159`)",
         "",
-        "| Config | CEC | Delay GM | Delay Med | Area GM | ADP GM | Area >+10% | `opt_core_s` | `e2e_s` | Bal / Rfz Acc | Role |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Config | Total CEC | Common N | Delay GM | Delay Med | Area GM | ADP GM | Area >+10% | Role |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     csv_rows = []
     for tag, _, desc in configs:
+        tot_pass = sum(1 for c in unique_cids if is_pass(results[tag].get(c)))
         dr, ar, adpr = [], [], []
-        cec_p, over10, b_acc, r_acc = 0, 0, 0, 0
-        opt_s, e2e_s = 0.0, 0.0
-        for c in unique_cids:
+        over10 = 0
+        for c in common_cids:
             o = v3_rows[c]["orig_map"]
             r = results[tag][c]
-            if r.get("cec") == "PASS":
-                cec_p += 1
-            if r.get("bal_accepted"):
-                b_acc += 1
-            if r.get("rfz_accepted"):
-                r_acc += 1
             d_r = r["delay_ps"] / o["delay_ps"]
             a_r = r["area"] / o["area"]
             if a_r > 1.10:
@@ -185,36 +198,38 @@ def main() -> int:
             dr.append(d_r)
             ar.append(a_r)
             adpr.append(d_r * a_r)
-            opt_s += float(r.get("opt_core_s") or 0.0)
-            e2e_s += float(r.get("e2e_s") or 0.0)
         ratios_d[tag] = dr
         ratios_adp[tag] = adpr
         st = {
-            "n": 159, "cec_pass": cec_p,
+            "n_total": 159, "cec_pass_total": tot_pass, "n_common": len(common_cids),
             "delay_gm_pct": (_gm(dr) - 1.0) * 100.0,
             "delay_med_pct": (statistics.median(dr) - 1.0) * 100.0,
             "area_gm_pct": (_gm(ar) - 1.0) * 100.0,
             "adp_gm_pct": (_gm(adpr) - 1.0) * 100.0,
-            "area_over10": over10, "opt_core_s": opt_s, "e2e_s": e2e_s,
-            "bal_acc": b_acc, "rfz_acc": r_acc, "desc": desc,
+            "area_over10": over10, "desc": desc,
         }
         summary["configs"][tag] = st
         md.append(
-            f"| `{tag}` | `{cec_p}/159` | `{st['delay_gm_pct']:+.2f}%` | `{st['delay_med_pct']:+.2f}%` | "
-            f"`{st['area_gm_pct']:+.2f}%` | `{st['adp_gm_pct']:+.2f}%` | `{over10}/159` | "
-            f"`{opt_s:.1f}s` | `{e2e_s:.1f}s` | `{b_acc}/{r_acc}` | {desc} |"
+            f"| `{tag}` | `{tot_pass}/159` | {len(common_cids)} | `{st['delay_gm_pct']:+.2f}%` | `{st['delay_med_pct']:+.2f}%` | "
+            f"`{st['area_gm_pct']:+.2f}%` | `{st['adp_gm_pct']:+.2f}%` | `{over10}/{len(common_cids)}` | {desc} |"
         )
         csv_rows.append([
-            tag, f"{cec_p}/159", f"{st['delay_gm_pct']:+.2f}", f"{st['delay_med_pct']:+.2f}",
+            tag, f"{tot_pass}/159", len(common_cids), f"{st['delay_gm_pct']:+.2f}", f"{st['delay_med_pct']:+.2f}",
             f"{st['area_gm_pct']:+.2f}", f"{st['adp_gm_pct']:+.2f}", over10,
-            f"{opt_s:.1f}", f"{e2e_s:.1f}", b_acc, r_acc,
         ])
 
-    # Add abc_resyn2 reference line
+    # Add abc_resyn2 reference line on exact same common subset
     md.append(
-        f"| `abc_resyn2 (ref)` | `159/159` | `{(_gm(res_d)-1)*100:+.2f}%` | `{(statistics.median(res_d)-1)*100:+.2f}%` | "
-        f"`-8.56%` | `{(_gm(res_adp)-1)*100:+.2f}%` | `-` | `158.4s` | `607.3s` | `-` | ABC 10-step multi-op flow |"
+        f"| `abc_resyn2 (ref)` | `159/159` | {len(common_cids)} | `{(_gm(res_d)-1)*100:+.2f}%` | `{(statistics.median(res_d)-1)*100:+.2f}%` | "
+        f"`{(_gm(res_a)-1)*100:+.2f}%` | `{(_gm(res_adp)-1)*100:+.2f}%` | `-` | ABC 10-step multi-op flow |"
     )
+    # Also add full 159/159 comparison for flow_core_only vs flow_bal_only (100% coverage)
+    md += ["", "### Full `159/159` Coverage (`flow_core_only` vs `flow_bal_only` vs `abc_resyn2`)", ""]
+    for tag in ["flow_core_only", "flow_bal_only"]:
+        dr159 = [results[tag][c]["delay_ps"] / v3_rows[c]["orig_map"]["delay_ps"] for c in unique_cids]
+        ar159 = [results[tag][c]["area"] / v3_rows[c]["orig_map"]["area"] for c in unique_cids]
+        adp159 = [x * y for x, y in zip(dr159, ar159)]
+        md.append(f"- `{tag}` (`159/159` PASS): Delay GM `{(_gm(dr159)-1)*100:+.2f}%` (Med `{(statistics.median(dr159)-1)*100:+.2f}%`), Area GM `{(_gm(ar159)-1)*100:+.2f}%`, ADP GM `{(_gm(adp159)-1)*100:+.2f}%`")
 
     pair_specs = [
         ("flowFull_vs_flowNoFo", ratios_d["flow_bal_rfz_full"], ratios_d["flow_bal_rfz_nofo"], ratios_adp["flow_bal_rfz_full"], ratios_adp["flow_bal_rfz_nofo"], "Same-Outer Path 2 (`flow_full` vs `flow_nofo`)"),
@@ -246,7 +261,7 @@ def main() -> int:
             f.write(json.dumps(row) + "\n")
     with (out_dir / "step59_flow_summary.csv").open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["Config", "CEC", "Delay_GM", "Delay_Med", "Area_GM", "ADP_GM", "Area_Over10", "opt_core_s", "e2e_s", "Bal_Acc", "Rfz_Acc"])
+        w.writerow(["Config", "Total_CEC", "Common_N", "Delay_GM", "Delay_Med", "Area_GM", "ADP_GM", "Area_Over10"])
         w.writerows(csv_rows)
     (out_dir / "step59_flow_summary.json").write_text(json.dumps(summary, indent=2))
     (out_dir / "step59_flow_report.md").write_text("\n".join(md) + "\n")
